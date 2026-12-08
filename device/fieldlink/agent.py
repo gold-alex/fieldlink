@@ -39,6 +39,9 @@ from .sensors import Sensor, SensorError
 from .store import Store
 from .transport import Result, TransportError, Uplink
 
+#: After this many single readings are refused in a row, with nothing accepted
+#: in between, the refusals are treated as a fault of the request, not the readings.
+REJECT_STREAK_MAX = 3
 BACKOFF_BASE_S = 1.0
 BACKOFF_CAP_S = 300.0
 AUTH_BACKOFF_S = 60.0
@@ -60,6 +63,9 @@ class AgentConfig:
     require_cellular: bool = False
     cellular_gateways: tuple[str, ...] = (netpath.IPHONE_HOTSPOT_GATEWAY,)
     timeout_s: float = 20.0
+    #: True when the interval was given on the command line: it then replaces
+    #: one stored by an earlier `set_interval` command instead of losing to it.
+    interval_explicit: bool = False
 
     def validate(self) -> None:
         if not protocol.DEVICE_ID_RE.match(self.device_id):
@@ -80,6 +86,7 @@ class Logger:
     def __init__(self, pretty: bool = False, stream=None):
         self.pretty = pretty
         self.stream = stream or sys.stdout
+        self._lock = threading.Lock()  # the sampler and the sender both log
 
     def __call__(self, level: str, evt: str, **fields: Any) -> None:
         if self.pretty:
@@ -93,7 +100,8 @@ class Logger:
                 separators=(",", ":"),
                 default=str,
             )
-        print(line, file=self.stream, flush=True)
+        with self._lock:
+            print(line, file=self.stream, flush=True)
 
 
 def _fmt(v: Any) -> str:
@@ -127,22 +135,46 @@ class Agent:
         self.cfg = config
         self.sensor = sensor
         self.store = store
-        self.uplink = uplink or Uplink(config.ingest_url, config.mode, timeout=config.timeout_s)
+        self._route = route
+        guard = (
+            # The default route is checked before each send; this checks each
+            # connection itself, so IPv6, a VPN or a reconnect inside a request
+            # cannot carry telemetry out another way.
+            {
+                "ipv4_only": True,
+                "on_connect": lambda sock: netpath.verify_socket(sock, config.cellular_gateways, self._route),
+            }
+            if config.require_cellular
+            else {}
+        )
+        self.uplink = uplink or Uplink(config.ingest_url, config.mode, timeout=config.timeout_s, **guard)
         self.log = log or Logger()
         self._clock = clock
         self._monotonic = monotonic
-        self._route = route
         self._rng = rng or random.Random()
         self._stop = threading.Event()
+        self._wake = threading.Event()  # set by the sampler: there is something new to send
+        self._sampler_error: BaseException | None = None
+        self._rejects: list[int] = []  # seqs dead-lettered in a row with no success in between
+        self._reject_failures = 0
+        self._systemic_reject = False
         self._failures = 0
         self._auth_failures = 0
         self._retry_at = 0.0  # monotonic time before which no send is attempted
+        self._retry_wall = 0.0  # the same deadline on the wall clock; see _defer
         self._isolate = 0  # readings still to be sent one at a time after a rejected batch
         self._blocked_logged = False
-        self.interval_s = float(store.get_setting("interval_s", config.interval_s))
+        stored_interval = store.get_setting("interval_s")
+        self.interval_source = "config"
+        if stored_interval is not None and config.interval_explicit:
+            store.clear_setting("interval_s")
+        elif stored_interval is not None:
+            self.interval_source = "set_interval command (stored; --interval overrides it)"
+        self.interval_s = float(config.interval_s if self.interval_source == "config" else stored_interval)
         self.stats = {
             "samples": 0,
             "sample_errors": 0,
+            "samples_missed": 0,
             "sent": 0,
             "requests": 0,
             "failures": 0,
@@ -176,12 +208,26 @@ class Agent:
         # a fleet coming back from the same outage all hitting at once.
         return max(floor, ceiling / 2 + self._rng.uniform(0, ceiling / 2))
 
+    def _defer(self, delay: float) -> None:
+        """No sending for ``delay`` seconds, by whichever clock gets there first.
+
+        The monotonic clock is immune to the wall clock being set, but on a
+        laptop it stops while the lid is closed: a 15-minute backoff taken just
+        before sleep would still have 15 minutes to run after waking, with a
+        backlog waiting. The wall clock keeps counting through sleep.
+        """
+        self._retry_at = self._monotonic() + delay
+        self._retry_wall = self._clock() + delay
+
+    def _deferred(self) -> bool:
+        return self._monotonic() < self._retry_at and self._clock() < self._retry_wall
+
     def flush(self) -> str:
         """Try to send one batch. Returns what happened:
         empty | sent | waiting | blocked | retry | auth | rejected"""
         if self.store.pending() == 0:
             return "empty"
-        if self._monotonic() < self._retry_at:
+        if self._deferred():
             return "waiting"
 
         if self.cfg.require_cellular:
@@ -198,7 +244,7 @@ class Agent:
                     )
                     self._blocked_logged = True
                 self.uplink.close()  # never reuse a connection made over another path
-                self._retry_at = self._monotonic() + 5
+                self._defer(5)
                 return "blocked"
             if self._blocked_logged:
                 self.log("info", "path_ok", route=str(route), pending=self.store.pending())
@@ -230,7 +276,7 @@ class Agent:
             self._failures += 1
             self.stats["failures"] += 1
             delay = self._backoff(self._failures, BACKOFF_BASE_S, BACKOFF_CAP_S)
-            self._retry_at = self._monotonic() + delay
+            self._defer(delay)
             self.log("warn", "send_failed", stage=e.stage, error=str(e), retry_in_s=round(delay, 1), **common)
             return "retry"
 
@@ -250,22 +296,50 @@ class Agent:
 
         if res.status in (400, 413):
             self._failures = 0
-            if len(batch) > 1:
+            reason = f"{res.status} {reply.get('error', '')}: {'; '.join(map(str, reply.get('details', [])))}".strip()
+            if len(batch) > 1 and not self._systemic_reject:
                 self._isolate = len(batch)
                 self.log(
                     "warn", "batch_rejected", error=reply.get("error"), isolating=len(batch), **common, **wire
                 )
                 return "rejected"
-            reason = f"{res.status} {reply.get('error', '')}: {'; '.join(map(str, reply.get('details', [])))}".strip()
-            self.store.settle([], {seqs[0]: reason})
-            self._isolate = max(0, self._isolate - 1)
-            self.log("error", "dead_letter", seq=seqs[0], reason=reason, req_id=reply.get("req_id"), **wire)
-            return "rejected"
+            if len(batch) == 1 and not self._systemic_reject and len(self._rejects) < REJECT_STREAK_MAX - 1:
+                self.store.settle([], {seqs[0]: reason})
+                self._rejects.append(seqs[0])
+                self._isolate = max(0, self._isolate - 1)
+                self.log(
+                    "error", "dead_letter", seq=seqs[0], reason=reason, req_id=reply.get("req_id"), **wire
+                )
+                return "rejected"
+            # Reading after reading refused with nothing accepted in between is
+            # not bad readings: it is the request (wrong DEVICE_ID, a version
+            # mismatch, something in front of the function answering 400).
+            # Dead-lettering on would empty the outbox at full speed. Take back
+            # the ones already condemned, keep everything, and slow down.
+            revived = self.store.revive(self._rejects)
+            self._rejects = []
+            self._systemic_reject = True
+            self._isolate = 0
+            self._reject_failures += 1
+            delay = self._backoff(self._reject_failures, AUTH_BACKOFF_S, AUTH_BACKOFF_CAP_S)
+            self._defer(delay)
+            self.log(
+                "error",
+                "rejected_systemic",
+                reason=reason,
+                req_id=reply.get("req_id"),
+                revived=revived or None,
+                retry_in_s=round(delay),
+                note="every request is being refused, so this is not one bad reading; readings are kept",
+                **{**common, "pending": self.store.pending()},
+                **wire,
+            )
+            return "retry"
 
         if res.status in (401, 403):
             self._auth_failures += 1
             delay = self._backoff(self._auth_failures, AUTH_BACKOFF_S, AUTH_BACKOFF_CAP_S)
-            self._retry_at = self._monotonic() + delay
+            self._defer(delay)
             self.log(
                 "error",
                 "auth_rejected",
@@ -282,7 +356,7 @@ class Agent:
         self._failures += 1
         self.stats["failures"] += 1
         delay = self._backoff(self._failures, BACKOFF_BASE_S, BACKOFF_CAP_S, floor=_retry_after(res))
-        self._retry_at = self._monotonic() + delay
+        self._defer(delay)
         self.log(
             "warn",
             "send_failed",
@@ -298,6 +372,10 @@ class Agent:
         self, batch: list[dict[str, Any]], acks: list[str], reply: dict[str, Any], common: dict, wire: dict
     ) -> str:
         self._failures = self._auth_failures = 0
+        stale = reply.get("stale_epoch")
+        if isinstance(stale, int) and not isinstance(stale, bool) and stale > 0:
+            return self._on_stale_epoch(reply, common, wire)
+        self._rejects, self._reject_failures, self._systemic_reject = [], 0, False
         dead = {
             r["seq"]: str(r.get("reason", "rejected"))
             for r in reply.get("rejected", [])
@@ -328,6 +406,48 @@ class Agent:
         for cmd in reply.get("cmds", []):
             self._handle_command(cmd)
         return "sent"
+
+    def _on_stale_epoch(self, reply: dict[str, Any], common: dict, wire: dict) -> str:
+        """The backend holds a newer sequence epoch than ours and stored nothing.
+
+        A 200 here does not mean "delivered". Deleting the batch would lose it,
+        and every reading after it, for as long as the device runs. Move past
+        the epoch on record and send the same readings again.
+        """
+        server_epoch = reply.get("epoch")
+        ours = self.store.epoch
+        if (
+            not isinstance(server_epoch, int)
+            or isinstance(server_epoch, bool)
+            or not ours <= server_epoch < protocol.MAX_EPOCH
+        ):
+            # Nothing sensible to move to. Keep the readings; an operator has to look.
+            self._failures += 1
+            delay = self._backoff(self._failures, AUTH_BACKOFF_S, AUTH_BACKOFF_CAP_S)
+            self._defer(delay)
+            self.log(
+                "error",
+                "epoch_stuck",
+                epoch=ours,
+                server_epoch=server_epoch,
+                retry_in_s=round(delay),
+                note="readings are kept; delete the device's state on the backend or its state file here",
+                **common,
+                **wire,
+            )
+            return "retry"
+        new = self.store.advance_epoch(server_epoch)
+        self.log(
+            "warn",
+            "epoch_advanced",
+            old_epoch=ours,
+            server_epoch=server_epoch,
+            epoch=new,
+            note="the backend had a newer sequence epoch (state file re-created with the clock behind); resending",
+            **common,
+            **wire,
+        )
+        return "retry"
 
     # -- downlink -------------------------------------------------------------------
     def _handle_command(self, cmd: Any) -> None:
@@ -361,6 +481,43 @@ class Agent:
     # -- main loop ------------------------------------------------------------------
     def stop(self) -> None:
         self._stop.set()
+        self._wake.set()
+
+    def _sample_loop(self, max_samples: int | None, done: threading.Event) -> None:
+        """Sample on the clock, on a thread of its own.
+
+        Sending can block for as long as the network likes: a resolver with no
+        timeout, a connect into a dead zone, a backlog of hundreds of requests.
+        If sampling waited its turn behind that, the gaps in the data would land
+        exactly where the outages are, which is when the readings matter most.
+        """
+        next_sample = self._monotonic()
+        try:
+            while not self._stop.is_set():
+                now = self._monotonic()
+                if now >= next_sample:
+                    self.sample()
+                    self._wake.set()
+                    if (
+                        max_samples is not None
+                        and self.stats["samples"] + self.stats["sample_errors"] >= max_samples
+                    ):
+                        return
+                    next_sample += self.interval_s
+                    late = self._monotonic() - next_sample
+                    if late > 0:
+                        # The machine slept, or a sensor read outlasted the interval.
+                        # Do not fire a burst of catch-up samples; do say how many slots went by.
+                        missed = int(late // self.interval_s) + 1
+                        self.stats["samples_missed"] += missed
+                        self.log("warn", "samples_missed", missed=missed, late_s=round(late, 1))
+                        next_sample = self._monotonic() + self.interval_s
+                self._stop.wait(max(0.01, next_sample - self._monotonic()))
+        except BaseException as e:  # a dead sampler must take the agent down, not leave it sending nothing
+            self._sampler_error = e
+        finally:
+            done.set()
+            self._wake.set()
 
     def run(self, max_samples: int | None = None) -> None:
         self.log(
@@ -369,43 +526,46 @@ class Agent:
             device_id=self.cfg.device_id,
             sensor=self.sensor.describe(),
             interval_s=self.interval_s,
+            interval_source=self.interval_source,
             mode=self.cfg.mode,
             require_cellular=self.cfg.require_cellular,
             route=str(self._route()),
             **self.store.stats(),
         )
-        next_sample = self._monotonic()
+        done = threading.Event()
+        sampler = threading.Thread(
+            target=self._sample_loop, args=(max_samples, done), name="fieldlink-sampler", daemon=True
+        )
+        sampler.start()
         try:
             while not self._stop.is_set():
-                now = self._monotonic()
-                if now >= next_sample:
-                    self.sample()
-                    next_sample += self.interval_s
-                    if next_sample < now:  # the machine slept; do not fire a burst of catch-up samples
-                        next_sample = now + self.interval_s
-                    if (
-                        max_samples is not None
-                        and self.stats["samples"] + self.stats["sample_errors"] >= max_samples
-                    ):
-                        self._drain()
-                        break
+                self._wake.clear()
+                finished = done.is_set()  # read before sending, so the last sample is not left behind
                 # Drain: keep sending while batches are going through.
                 while not self._stop.is_set() and self.flush() in ("sent", "rejected"):
                     pass
-                wake = next_sample
+                if finished:
+                    self._drain()
+                    break
+                # Sleep until the sampler has something new, or a backoff runs out.
+                timeout = 30.0
                 if self.store.pending() > 0:
-                    wake = min(wake, max(self._retry_at, self._monotonic() + 0.2))
-                self._stop.wait(max(0.05, wake - self._monotonic()))
+                    timeout = min(timeout, max(0.2, self._retry_at - self._monotonic()))
+                self._wake.wait(timeout)
         finally:
+            self._stop.set()
+            sampler.join(timeout=10)
             self.uplink.close()
             self.log("info", "agent_stop", **self.stats, **self.store.stats())
+        if self._sampler_error is not None:
+            raise self._sampler_error
 
     def _drain(self, attempts: int = 5) -> None:
         for _ in range(attempts):
             if self.flush() in ("empty", "blocked", "auth"):
                 return
-            if self._monotonic() < self._retry_at:
-                self._stop.wait(self._retry_at - self._monotonic())
+            if self._deferred():
+                self._stop.wait(max(0.0, self._retry_at - self._monotonic()))
 
 
 def _json(body: bytes) -> dict[str, Any]:

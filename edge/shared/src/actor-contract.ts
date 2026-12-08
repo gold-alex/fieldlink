@@ -47,7 +47,9 @@ export interface IngestCall {
 
 export interface IngestReply {
   results: ReadingResult[];
-  counts: { accepted: number; late: number; duplicate: number; stale_epoch: number };
+  counts: { accepted: number; late: number; duplicate: number; stale_epoch: number; seq_jump: number };
+  /** The epoch the actor is tracking after this call, so a device behind it can catch up. */
+  epoch: number;
   alerts_active: AlertName[];
   commands: Command[];
 }

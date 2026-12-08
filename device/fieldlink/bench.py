@@ -112,24 +112,40 @@ class Session:
         self.out.mkdir(parents=True, exist_ok=False)
 
         self.api: FleetApi | None = None
+        self.api_calls = 0  # the harness's own requests over the link under test
+        self.path_violations = 0
         self.device_id = args.device_id
         self.secret = ""
+        self.kid = "k1"
         admin_url, admin_token = os.environ.get("FLEET_API_URL", ""), os.environ.get("FLEET_ADMIN_TOKEN", "")
         if admin_url and admin_token:
             self.api = FleetApi(admin_url, admin_token)
-            self.secret = self.api.provision(
+            self.api_calls += 1
+            provisioned = self.api.provision(
                 self.device_id, sim_card_id=args.sim or None, label="benchmark harness"
-            )["secret"]
-        else:
+            )
+            self.secret = provisioned["secret"]
+            self.kid = (provisioned.get("device") or {}).get("kid", "k1")
+        elif getattr(args, "as_real_device", False):
             self.device_id = os.environ.get("DEVICE_ID", "")
             self.secret = os.environ.get("DEVICE_SECRET", "")
+            self.kid = os.environ.get("DEVICE_KID", "k1")
             if not (self.device_id and self.secret):
-                raise ValueError(
-                    "set FLEET_API_URL + FLEET_ADMIN_TOKEN (preferred), or DEVICE_ID + DEVICE_SECRET"
-                )
+                raise ValueError("--as-real-device needs DEVICE_ID and DEVICE_SECRET")
             print(
-                "note: no admin token; SIM-side usage will not be recorded and the device's own seq space is used",
+                f"note: sending benchmark traffic as the real device {self.device_id}. Its readings on the "
+                "backend will include synthetic back-dated ones under a new sequence epoch, and SIM-side "
+                "usage will not be recorded.",
                 file=sys.stderr,
+            )
+        else:
+            # Never fall back to the real device's identity by default: the
+            # benchmark opens a new sequence epoch and sends back-dated copies of
+            # one reading, which would land in that device's history.
+            raise ValueError(
+                "set FLEET_API_URL + FLEET_ADMIN_TOKEN so the benchmark can register its own device "
+                f"('{self.device_id}'). To send as DEVICE_ID instead, and accept benchmark traffic in "
+                "that device's data, pass --as-real-device."
             )
 
         self.sim_available = False
@@ -171,10 +187,25 @@ class Session:
         recorded, never fatal.
         """
         assert self.api is not None
+        self.api_calls += 1
         try:
             return self.api.sim_sessions(self.device_id, 5).get("sessions", [])
         except (ApiError, OSError) as e:
             return {"error": str(e)}
+
+    def uplink(self, mode: str) -> Uplink:
+        """An uplink for benchmark traffic. On a cellular run every connection it
+        opens is IPv4 and is checked to be leaving through the router, so a
+        request cannot be measured over another path and filed under this one."""
+        if not self.on_cellular_router:
+            return Uplink(self.ingest_url, mode, timeout=30)
+        return Uplink(
+            self.ingest_url,
+            mode,
+            timeout=30,
+            ipv4_only=True,
+            on_connect=lambda sock: netpath.verify_socket(sock, self.gateways),
+        )
 
     def write_meta(self) -> None:
         (self.out / "meta.json").write_text(json.dumps(self.meta, indent=2) + "\n")
@@ -183,6 +214,7 @@ class Session:
         """Read the SIM's billed-data counter (live, not cached) and log it with the time taken."""
         if self.api is None:
             return None
+        self.api_calls += 1
         try:
             sim = self.api.call("GET", f"/v1/devices/{self.device_id}?sim=fresh").get("sim")
         except ApiError as e:
@@ -218,8 +250,12 @@ class Session:
         self.meta["finished"] = _iso()
         self.meta["route_end"] = {"gateway": route_end.gateway, "interface": route_end.interface}
         self.meta["route_changed_during_run"] = route_end != self.route_start
+        # Requests refused locally because their connection was not leaving through the cellular router.
+        self.meta["path_violations"] = self.path_violations
         if self.sim_available:
             self.meta["network_seen_end"] = self.network_view()
+        # The SIM counter also saw these: each is a separate HTTPS connection over the same link.
+        self.meta["harness_api_calls"] = self.api_calls
         self.write_meta()
         print(f"raw data: {self.out}")
 
@@ -229,12 +265,14 @@ def _payload_reading(sensor: sensors.Sensor) -> dict[str, Any]:
 
 
 def _send(uplink: Uplink, session: Session, body: str) -> dict[str, Any]:
-    headers = {"authorization": protocol.auth_header(session.secret, session.device_id, "k1", body)}
+    headers = {"authorization": protocol.auth_header(session.secret, session.device_id, session.kid, body)}
     record: dict[str, Any] = {"t": _iso(), "body_bytes": len(body)}
     try:
         res = uplink.post("/v1/telemetry", body.encode(), headers)
     except TransportError as e:
         record.update({"ok": False, "error": str(e), "stage": e.stage})
+        if e.stage == "path":
+            session.path_violations += 1
         return record
     record.update(
         {
@@ -293,7 +331,7 @@ def cmd_run(args: argparse.Namespace) -> int:
                 )
             session.sim_snapshot(f"before:{name}")
             print(f"{name}: {count} requests, mode={mode}, batch={batch}")
-            uplink = Uplink(session.ingest_url, mode, timeout=30)
+            uplink = session.uplink(mode)
             failures = 0
             try:
                 for i in range(count):
@@ -382,7 +420,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
     try:
         for gap in gaps:
             for trial in range(args.trials):
-                uplink = Uplink(session.ingest_url, "keepalive", timeout=30)
+                uplink = session.uplink("keepalive")
                 try:
                     one(uplink, gap, "open")
                     print(f"idle {gap:g}s (trial {trial + 1}/{args.trials}) ...", end=" ", flush=True)
@@ -506,6 +544,9 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "finished": meta.get("finished"),
         "interrupted": bool(meta.get("interrupted")),
         "route_changed_during_run": meta.get("route_changed_during_run"),
+        "path_violations": meta.get("path_violations"),
+        "harness_api_calls": meta.get("harness_api_calls"),
+        "complete": "finished" in meta,
         "operator_notes": meta.get("operator_notes", {}),
         "network_seen": _network_summary(meta),
         "cells": cells,
@@ -605,11 +646,22 @@ def render_markdown(
     lines = [f"### Run `{summary['run_id']}` ({summary['kind']})", ""]
     lines.append(f"- Path: **{summary['path']}**")
     lines.append(
-        f"- Started {summary['started']}, finished {summary['finished']}"
+        f"- Started {summary['started']}, "
+        + (f"finished {summary['finished']}" if summary.get("complete", True) else "**never finished**")
         + (" (interrupted)" if summary["interrupted"] else "")
     )
+    if not summary.get("complete", True):
+        lines.append(
+            "- **This run stopped without closing its records** (the process died or lost its link). "
+            "What follows is partial, and whether the route held to the end was not recorded."
+        )
     if summary.get("route_changed_during_run"):
         lines.append("- **The default route changed during this run.** Treat the data as contaminated.")
+    if summary.get("path_violations"):
+        lines.append(
+            f"- **{summary['path_violations']} request(s) were refused locally** because their connection was "
+            "not leaving through the cellular router. They were not sent and are counted as failures."
+        )
     if summary.get("network_seen"):
         lines.append(f"- Network, as recorded by Telnyx for this SIM: {summary['network_seen']}")
     for key, value in summary["operator_notes"].items():
@@ -694,7 +746,25 @@ def render_markdown(
         if "device_mb_total" in summary:
             lines.append(f"- device side counted **{summary['device_mb_total']} MB** over the same period")
         if "sim_to_device_ratio" in summary:
-            lines.append(f"- ratio SIM / device: **{summary['sim_to_device_ratio']}**")
+            lines.append(
+                f"- ratio SIM / device: **{summary['sim_to_device_ratio']}** (an upper bound, see below)"
+            )
+            calls = summary.get("harness_api_calls")
+            lines.append(
+                "- what the SIM delta contains besides the telemetry: "
+                + (
+                    f"the harness's own {calls} fleet-API calls"
+                    if calls
+                    else "the harness's own fleet-API calls"
+                )
+                + " (each a separate HTTPS connection over the same link, not counted on the device side), "
+                "and anything else the laptop or phone sent while the run and its settle window lasted. "
+                "The idle control measures the second; neither is subtracted here."
+            )
+            lines.append(
+                "- units: the device side is in 10^6-byte megabytes and the SIM counter is taken at face "
+                "value. If the platform's megabyte is 2^20 bytes, the ratio shown is 4.9 % low."
+            )
         elif sim["delta_mb"] <= 0:
             lines.append(
                 "- the counter did not move while it was being watched, so no SIM / device ratio can be "
@@ -709,7 +779,9 @@ def render_markdown(
 
     if costs:
         note = f"SIM/device ratio applied: {ratio:g}" + (
-            " (measured)" if ratio != 1.0 else " (none measured; device-side bytes only)"
+            " (measured in this run; it includes the non-telemetry traffic listed above, so it overstates)"
+            if ratio != 1.0
+            else " (none measured; device-side bytes only)"
         )
         rate = (
             "no rate supplied, so no dollar figures"
@@ -806,6 +878,12 @@ def add_parser(sub: argparse._SubParsersAction) -> None:
             action="append",
             metavar="IP",
             help=f"router LAN address (default {netpath.IPHONE_HOTSPOT_GATEWAY})",
+        )
+        sp.add_argument(
+            "--as-real-device",
+            action="store_true",
+            help="without FLEET_API_URL + FLEET_ADMIN_TOKEN: send as DEVICE_ID instead of refusing. "
+            "Benchmark traffic then lands in that device's data",
         )
         sp.add_argument(
             "--allow-non-cellular",

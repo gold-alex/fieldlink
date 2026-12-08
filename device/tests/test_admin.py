@@ -72,3 +72,15 @@ def test_network_summary_merges_start_and_end_and_survives_errors():
     )
     assert _network_summary({"network_seen_start": {"error": "502"}}) is None
     assert _network_summary({}) is None
+
+
+def test_state_shows_the_last_refusal_only_when_there_was_one():
+    summary = {
+        "device_id": "d1",
+        "online": True,
+        "counters": {"accepted": 0, "stale_epoch": 4, "rejected": 1},
+    }
+    quiet = format_state({"exists": True, "summary": summary})
+    assert "last refusal" not in quiet and "stale_epoch 4" in quiet
+    refused = {**summary, "last_rejected": {"at_ms": 1, "reason": "schema: v must be 1"}}
+    assert "  last refusal     schema: v must be 1" in format_state({"exists": True, "summary": refused})

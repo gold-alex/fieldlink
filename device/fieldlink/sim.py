@@ -311,9 +311,8 @@ def s_malformed(ctx: Context) -> None:
             400,
             "device_id_mismatch",
         ),
-        # The backend verifies the signature over the body as decoded text, so bytes
-        # that are not valid UTF-8 can never carry a valid signature.
-        ("invalid UTF-8", b'{"v":1,"device_id":"\xff\xfe"}', 401, "unauthorized"),
+        # Signed over the bytes as sent, so it authenticates; then it fails to decode.
+        ("invalid UTF-8", b'{"v":1,"device_id":"\xff\xfe"}', 400, "malformed_json"),
         ("oversized body", "x" * (protocol.MAX_BODY_BYTES + 1), 413, "payload_too_large"),
     ]
     for name, body, want_status, want_error in cases:
@@ -435,9 +434,12 @@ def s_epoch(ctx: Context) -> None:
     ctx.check.ok("seq_epoch_reset event recorded", any(e["type"] == "seq_epoch_reset" for e in st["events"]))
     status, reply = dev.send([dev.reading(43)], epoch=1000)
     ctx.check.eq(
-        "a straggler from the old epoch is not applied",
-        (status, reply.get("accepted"), reply.get("duplicate")),
-        (200, 0, 1),
+        "a straggler from the old epoch is not applied, and is not called a duplicate",
+        (status, reply.get("accepted"), reply.get("duplicate"), reply.get("stale_epoch")),
+        (200, 0, 0, 1),
+    )
+    ctx.check.eq(
+        "the reply names the epoch on record, so a device behind it can catch up", reply.get("epoch"), 2000
     )
     ctx.check.eq("stale_epoch counted", ctx.state(dev)["summary"]["counters"]["stale_epoch"], 1)
 

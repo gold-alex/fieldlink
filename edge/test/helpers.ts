@@ -36,7 +36,9 @@ export function makeStack() {
   const actors = new FakeActorRuntime(Device, clock.now);
   const kv = new FakeKv(clock.now);
   const sims = new FakeSimApi();
-  const masterKey = (kid: string) => (kid === "k1" ? MASTER : undefined);
+  /** Master keys by key id. Tests add or remove entries to model a rotation or a missing secret. */
+  const masters: Record<string, string> = { k1: MASTER };
+  const masterKey = (kid: string) => masters[kid];
 
   const ingestDeps: IngestDeps = {
     devices: actors.namespace(),
@@ -117,7 +119,7 @@ export function makeStack() {
       JSON.stringify({ v: 1, device_id: deviceId, sent_ts: clock.now(), readings, ...extra }),
     );
 
-  return { clock, logs, actors, kv, sims, ingestDeps, apiDeps, api, provision, post, send };
+  return { clock, logs, actors, kv, sims, masters, ingestDeps, apiDeps, api, provision, post, send };
 }
 
 export function reading(seq: number, ts: number, over: Partial<Reading> = {}): Reading {

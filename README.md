@@ -30,8 +30,8 @@ What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 118 backend tests; 12 simulator scenarios (81 assertions) against the two function entry points | passing locally and in CI |
-| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 99 device tests, including TLS on loopback | passing locally and in CI |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 144 backend tests; 12 simulator scenarios (82 assertions) against the two function entry points | passing locally and in CI |
+| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 141 device tests, including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | TODO(author) |
 | Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, SIM data counter and live data session | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
@@ -75,7 +75,7 @@ simulator run e3e7e8 against http://127.0.0.1:8787
       note  750 readings in 9 concurrent requests took 12 ms
     -> passed (7/7 checks)
   ...
-12 scenarios passed (81 checks)
+12 scenarios passed (82 checks)
 ```
 
 Both commands work unchanged against a deployed backend: point the three variables at it.
@@ -141,9 +141,11 @@ curl -s "$INGEST_URL/health"      # -> ok
 [ ok ] sensor       macOS AppleSmartBattery (...) -> {"temp_c": 30.77, "on_mains": false, "battery_pct": 90.0, "current_ma": -496, "voltage_mv": 12238}
 [ ok ] route        gateway 172.20.10.1 via en0 (matches the cellular router)
 [ ok ] device id    mbp-field-01
-[ ok ] secret       DEVICE_SECRET looks right (64 hex)
+[ ok ] secret       DEVICE_SECRET has the right format (64 hex). Whether it is the right secret shows on the first send: a wrong one gets 401
 [ ok ] backend      GET https://telemetry-ingest-.../health -> 200 in ... ms (TLSv1.3, ... B up / ... B down on the wire)
 ```
+
+If `backend` fails with `CERTIFICATE_VERIFY_FAILED` on a Python installed from python.org, run the `Install Certificates.command` that ships in its Applications folder; Homebrew and system Pythons do not need it. With `--require-cellular`, `doctor` does not contact the backend at all when the route check fails.
 
 ```bash
 ./fieldlink run --require-cellular
@@ -160,7 +162,7 @@ Open the dashboard URL from `.env`, paste the admin token, and the device is the
 
 Two independent checks and one manual condition, because "it works" does not prove which path it took:
 
-1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way.
+1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way. The default route only speaks for IPv4 and for the instant it was read, so with the guard on the agent also resolves IPv4 addresses only (macOS keeps a separate IPv6 default route, which can still point at home Wi-Fi) and checks every connection after opening it: its source address must be the one this machine holds on the link to the phone, or it is closed before any telemetry is written. A VPN or a reconnect in the middle of a request cannot carry a reading out another way.
 2. **On the phone:** Wi-Fi is off, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
 3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
@@ -205,15 +207,16 @@ Responses:
 | Status | Body | The device should |
 |---|---|---|
 | 200 | `{"ok":true,"accepted":2,"duplicate":1,"rejected":[{"seq":9,"reason":"temp_c out of range [-90, 200]"}],"alerts":["power_lost"],"cmds":[...]}` | Drop everything it sent from its outbox. `rejected`, `alerts` and `cmds` appear only when non-empty. |
+| 200 | `{"ok":true,"accepted":0,"duplicate":0,"stale_epoch":3,"epoch":1765152000}` | Keep what it sent. Nothing was stored: the backend holds a newer sequence `epoch` than the one in the request (the device re-created its counter while its clock was behind). Move to an epoch above the one named and send again; the stock agent does this on its own. |
 | 400 | `{"ok":false,"error":"schema","details":[...],"req_id":"..."}` | Not retry. The request can never succeed. |
 | 401 | `{"ok":false,"error":"unauthorized",...}` | Keep its readings and fix its credentials. Every authentication failure returns this same body. |
 | 403 | `{"ok":false,"error":"device_disabled",...}` | Keep its readings. An operator disabled the device. |
 | 413 | `{"ok":false,"error":"payload_too_large",...}` | Send smaller batches. The limit is 64 KiB. |
-| 503 | `{"ok":false,"error":"actor_unavailable",...}` + `Retry-After` (also `registry_unavailable`, `key_unavailable`) | Retry with backoff. The fault is on the backend's side and nothing was recorded. |
+| 503 | `{"ok":false,"error":"actor_unavailable",...}` + `Retry-After` (also `registry_unavailable`) | Retry with backoff. The fault is on the backend's side and nothing was recorded. |
 
 ## Auth scheme
 
-Per-device HMAC-SHA256 over the exact request body.
+Per-device HMAC-SHA256 over the exact bytes of the request body. The header is checked before any of the body is read, the body is read with a hard 64 KiB cap whether or not it declares a length, and the signature is verified before the bytes are decoded or parsed.
 
 ```
 Authorization: TLM1 <device_id>:<kid>:<base64url(signature)>
@@ -236,13 +239,13 @@ curl -s -X POST "$INGEST_URL/v1/telemetry" -H "Authorization: TLM1 $DEVICE_ID:k1
 
 **Rotation**, at two levels and with no redeploy for the common one:
 
-- *One device* (lost, cloned, decommissioned): `./fieldlink rotate <device>` increments `key_gen` in KV and prints the new secret. The old secret stops verifying when ingest's 30-second registry cache expires. `sim rotate` tests exactly this.
+- *One device* (lost, cloned, decommissioned): `./fieldlink rotate <device>` increments `key_gen` in KV and prints the new secret. The old secret stops verifying when ingest's 30-second registry cache expires. `sim rotate` tests exactly this. Deleting a device and registering the same id again continues from its last `key_gen` (a small `retired/<id>` KV entry remembers it), so a revoked secret is never issued a second time.
 - *The master key*: add `DEVICE_MASTER_KEY_K2`, ship, re-provision devices with `kid=k2` at their own pace while both keys are loaded, then delete `K1`. A device's registry entry names the one `kid` it may use, so a device that has moved to `k2` cannot be reached with `k1` any more.
 
 **Deliberate choices:**
 
 - *No timestamp freshness window.* A device that sat in a dead zone legitimately delivers hours-old signed requests. A freshness check would reject precisely the traffic store-and-forward exists for. Replay is neutralised one layer down: a replayed request carries `seq` values the actor has already processed, and counts as a duplicate.
-- *Uniform 401.* Unknown device, wrong key, wrong `kid` and malformed header are indistinguishable from outside, so the endpoint cannot be used to enumerate device ids. The real reason is in the ingest log.
+- *Uniform 401.* Unknown device, wrong key, wrong `kid`, a `kid` this deployment has no master key for, and a malformed header are indistinguishable from outside, so the endpoint cannot be used to enumerate device ids. The real reason is in the ingest log.
 - *Validation before the actor.* An unauthenticated request never creates actor state; `sim badauth` asserts it.
 
 HMAC with a shared secret was chosen over mTLS or signed JWTs because it runs on anything (a microcontroller can compute HMAC-SHA256), costs 43 bytes per request, and needs no certificate lifecycle on the device. The trade-off is that the backend can forge device messages; for a single-tenant fleet that is acceptable.
@@ -313,6 +316,7 @@ Config reaches the actor as an argument of each ingest call, not as actor state,
 | Is the backend working at all? | The canary: a signed reading sent through the public ingest URL right now | `ingest_down`. Silence says nothing about any device. |
 | Is the SIM allowed to pass data? | Wireless API, read live: `status`, data used against the limit | `sim_not_enabled` or `sim_data_exhausted`. The device is probably fine. |
 | Is the SIM on the network? | Wireless API: `live_data_session` | `no_data_session`. No coverage, or the router is off. |
+| Is the backend turning the device away? | The registry entry and the actor's last refusal | `device_refused`. Disabled in the registry (403), payloads failing validation (400), or checking in without anything new being stored. |
 | None of the above | | `device_silent`. Connectivity is healthy and the device still is not reporting. |
 
 So the three cases the challenge asks about are separated like this:
@@ -391,11 +395,11 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 118 tests + bundle check
+npm run check                  # typecheck + 144 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
-ruff check . && python -m pytest          # 99 tests
+ruff check . && python -m pytest          # 141 tests
 
 scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```

@@ -27,29 +27,53 @@ from pathlib import Path
 
 from . import __version__, netpath, protocol
 from .admin import ApiError, FleetApi, format_diagnosis, format_sessions, format_state
+from .transport import TransportError
 
 
 def load_dotenv() -> str | None:
     """Load KEY=VALUE lines from the nearest .env without overriding real environment variables."""
     here = Path.cwd()
-    for folder in (here, *here.parents[:2]):
+    # The current directory, its parents, then the checkout this file lives in.
+    repo = Path(__file__).resolve().parents[2]
+    for folder in dict.fromkeys((here, *here.parents[:2], repo)):
         path = folder / ".env"
         if path.is_file():
             for line in path.read_text().splitlines():
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, _, value = line.partition("=")
-                key, value = key.strip().removeprefix("export ").strip(), value.strip()
-                if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
-                    value = value[1:-1]
-                os.environ.setdefault(key, value)
+                parsed = parse_env_line(line)
+                if parsed:
+                    os.environ.setdefault(*parsed)
             return str(path)
     return None
 
 
+def parse_env_line(line: str) -> tuple[str, str] | None:
+    """KEY=VALUE, with optional `export`, quotes, and a trailing ` # comment` on unquoted values."""
+    line = line.strip()
+    if not line or line.startswith("#") or "=" not in line:
+        return None
+    key, _, value = line.partition("=")
+    key, value = key.strip().removeprefix("export ").strip(), value.strip()
+    if value[:1] in ("'", '"') and value.find(value[0], 1) > 0:
+        return key, value[1 : value.find(value[0], 1)]
+    # Unquoted: a '#' after whitespace starts a comment, as in a shell.
+    for marker in (" #", "\t#"):
+        if marker in value:
+            value = value.split(marker, 1)[0].rstrip()
+    return key, value
+
+
 def env(name: str, default: str = "") -> str:
     return os.environ.get(name, default)
+
+
+def _env_float(name: str, default: float) -> float:
+    raw = env(name).strip()
+    if not raw:
+        return default
+    try:
+        return float(raw)
+    except ValueError:
+        raise ValueError(f"{name} must be a number, not {raw!r}") from None
 
 
 def default_state_path(device_id: str) -> str:
@@ -70,7 +94,8 @@ def _agent_parts(args: argparse.Namespace):
         device_id=args.device_id or env("DEVICE_ID"),
         device_secret=env("DEVICE_SECRET"),
         kid=env("DEVICE_KID", "k1"),
-        interval_s=args.interval,
+        interval_s=args.interval if args.interval is not None else _env_float("REPORT_INTERVAL_S", 10.0),
+        interval_explicit=args.interval is not None,
         batch_max=args.batch,
         mode=args.mode,
         require_cellular=args.require_cellular,
@@ -105,7 +130,11 @@ def cmd_read(args: argparse.Namespace) -> int:
     from . import sensors
 
     sensor = sensors.load(args.sensor)
-    print(json.dumps({"sensor": sensor.describe(), "reading": sensor.read()}, indent=2))
+    try:
+        reading = sensor.read()
+    except sensors.SensorError as e:
+        raise ValueError(f"{sensor.describe()}: {e}") from e
+    print(json.dumps({"sensor": sensor.describe(), "reading": reading}, indent=2))
     return 0
 
 
@@ -113,7 +142,7 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     """Each check prints one line; exit status is non-zero if any required check failed."""
     from . import sensors
     from .sensors import SensorError
-    from .transport import TransportError, Uplink
+    from .transport import Uplink
 
     failed = False
 
@@ -145,14 +174,22 @@ def cmd_doctor(args: argparse.Namespace) -> int:
     report(
         bool(protocol.SECRET_RE.match(secret)),
         "secret",
-        "DEVICE_SECRET looks right (64 hex)"
+        "DEVICE_SECRET has the right format (64 hex). Whether it is the right secret shows on the "
+        "first send: a wrong one gets 401"
         if protocol.SECRET_RE.match(secret)
         else "DEVICE_SECRET missing or not 64 hex chars",
     )
     if not url:
         report(False, "backend", "INGEST_URL is not set")
+    elif args.require_cellular and not route.is_cellular(gateways):
+        report(False, "backend", "not contacted: --require-cellular is set and the route check failed")
     else:
-        uplink = Uplink(url, "fresh", timeout=15)
+        guard = (
+            {"ipv4_only": True, "on_connect": lambda sock: netpath.verify_socket(sock, gateways)}
+            if args.require_cellular
+            else {}
+        )
+        uplink = Uplink(url, "fresh", timeout=15, **guard)
         try:
             res = uplink.request("GET", "/health")
             report(
@@ -285,8 +322,9 @@ def build_parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--interval",
         type=float,
-        default=float(env("REPORT_INTERVAL_S", "10")),
-        help="seconds between samples (default 10)",
+        default=None,
+        help="seconds between samples (default REPORT_INTERVAL_S, else 10). Given here, it also "
+        "replaces an interval stored by an earlier `set_interval` command",
     )
     run.add_argument(
         "--batch", type=int, default=50, help="most readings per request when draining a backlog (default 50)"
@@ -380,7 +418,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return int(args.func(args) or 0)
-    except (ValueError, ApiError) as e:
+    except (ValueError, ApiError, TransportError) as e:
         print(f"fieldlink: {e}", file=sys.stderr)
         return 2
     except KeyboardInterrupt:

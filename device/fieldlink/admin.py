@@ -7,6 +7,7 @@ part of any byte accounting.
 
 from __future__ import annotations
 
+import http.client
 import json
 import urllib.error
 import urllib.request
@@ -15,7 +16,7 @@ from typing import Any
 
 class ApiError(Exception):
     def __init__(self, status: int, body: Any):
-        super().__init__(f"fleet API answered {status}: {body}")
+        super().__init__(f"fleet API answered {status}: {body}" if status else str(body))
         self.status = status
         self.body = body
 
@@ -52,6 +53,11 @@ class FleetApi:
             except ValueError:
                 parsed = raw.decode(errors="replace")[:300]
             raise ApiError(e.code, parsed) from e
+        except (OSError, http.client.HTTPException) as e:
+            # No answer at all (DNS, refused, timed out, link dropped). Callers
+            # already handle ApiError; a traceback from urllib helps nobody.
+            reason = getattr(e, "reason", None) or e
+            raise ApiError(0, f"no response from {self.base_url}: {reason}") from e
         try:
             return json.loads(raw)
         except ValueError:
@@ -122,10 +128,18 @@ def format_state(res: dict[str, Any]) -> str:
         f"  rate             {rate.get('readings_last_min')} readings in the last complete minute",
         f"  alerts active    {alerts}",
         "  counters         "
-        + ", ".join(f"{k} {counters.get(k)}" for k in ("accepted", "late", "duplicate", "rejected", "lost")),
+        + ", ".join(
+            f"{k} {counters.get(k)}"
+            for k in ("accepted", "late", "duplicate", "stale_epoch", "rejected", "lost")
+            if k in counters
+        ),
         f"  commands pending {len(pending)}",
         f"  recent events    {len(res.get('events') or [])} (full detail: --json)",
     ]
+    refused = s.get("last_rejected")
+    if isinstance(refused, dict):
+        # Only shown when it has happened: the reason a reading or request was turned away.
+        lines.insert(-2, f"  last refusal     {refused.get('reason')}")
     return "\n".join(lines)
 
 

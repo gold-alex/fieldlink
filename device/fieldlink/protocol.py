@@ -169,7 +169,9 @@ def parse_envelope(body: str) -> dict[str, Any]:
     if "readings" not in obj:
         # Flat single-reading form.
         obj = {k: v for k, v in raw.items() if k in ENVELOPE_KEYS}
-        obj["readings"] = [{k: v for k, v in raw.items() if k not in ENVELOPE_KEYS}]
+        flat = {k: v for k, v in raw.items() if k not in ENVELOPE_KEYS}
+        # No reading fields at all is an empty envelope, not one invalid reading.
+        obj["readings"] = [flat] if flat else []
 
     details: list[str] = []
     for key in obj:

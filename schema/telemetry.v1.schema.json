@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/fieldlink/telemetry.v1.schema.json",
   "title": "FieldLink telemetry envelope v1",
-  "description": "One HTTPS POST from a device. Carries 1..100 readings so a device coming out of a dead zone can flush its backlog in a few requests instead of one TLS handshake per reading. This file is the single source of truth: the TypeScript validator (edge/shared/src/protocol.ts) and the Python validator (device/fieldlink/protocol.py) are both tested against the vectors in schema/vectors/.",
+  "description": "One HTTPS POST from a device. Carries 1..100 readings so a device coming out of a dead zone can flush its backlog in a few requests instead of one TLS handshake per reading. This file is the single source of truth: the TypeScript validator (edge/shared/src/protocol.ts) and the Python validator (device/fieldlink/protocol.py) are both tested against the vectors in schema/vectors/. The endpoint also accepts one reading sent flat (its fields next to v and device_id, no readings array) as a convenience for curl and tiny firmware; it rewrites that into this shape first, so this schema describes what is validated, not that shorthand.",
   "type": "object",
   "additionalProperties": false,
   "required": ["v", "device_id", "readings"],

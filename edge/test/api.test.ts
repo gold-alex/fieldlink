@@ -103,6 +103,7 @@ describe("fleet-api", () => {
       expect(d.evidence.map((e) => [e.check, e.ok])).toEqual([
         ["device.last_seen", true],
         ["ingest.canary", true],
+        ["registry.device", true],
         ["sim.status", true],
         ["sim.live_data_session", true],
         ["sim.data_usage", true],
@@ -250,7 +251,8 @@ describe("fleet-api", () => {
       const s = makeStack();
       s.apiDeps.ingestUrl = undefined;
       const res = (await (await s.api("GET", "/v1/canary")).json()) as { canary: Json };
-      expect(res.canary).toMatchObject({ ok: false, detail: "INGEST_URL is not configured on fleet-api" });
+      expect(res.canary).toMatchObject({ ok: false, ran: false });
+      expect(res.canary.detail).toContain("INGEST_URL is not configured");
     });
   });
 

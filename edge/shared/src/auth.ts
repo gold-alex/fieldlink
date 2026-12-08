@@ -43,13 +43,15 @@ export function deriveDeviceSecret(masterKey: string, deviceId: string, keyGen: 
     .digest("hex");
 }
 
-function signingInput(deviceId: string, kid: string, body: string): string {
-  return `${AUTH_SCHEME}\n${deviceId}\n${kid}\n${body}`;
-}
-
-export function sign(deviceSecretHex: string, deviceId: string, kid: string, body: string): Buffer {
+/**
+ * The body is signed as the bytes that travel, never as decoded text: two
+ * different byte strings must not share a signature because a decoder mapped
+ * them to the same characters.
+ */
+export function sign(deviceSecretHex: string, deviceId: string, kid: string, body: string | Uint8Array): Buffer {
   return createHmac("sha256", Buffer.from(deviceSecretHex, "hex"))
-    .update(signingInput(deviceId, kid, body))
+    .update(`${AUTH_SCHEME}\n${deviceId}\n${kid}\n`)
+    .update(typeof body === "string" ? Buffer.from(body, "utf8") : body)
     .digest();
 }
 
@@ -80,7 +82,7 @@ export function parseAuthHeader(header: string | null | undefined): ParsedAuth |
 export function verify(
   deviceSecretHex: string,
   auth: ParsedAuth,
-  body: string,
+  body: string | Uint8Array,
 ): boolean {
   const expected = sign(deviceSecretHex, auth.deviceId, auth.kid, body);
   return expected.length === auth.signature.length && timingSafeEqual(expected, auth.signature);

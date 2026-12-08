@@ -60,6 +60,7 @@
     { "name": "device_id with a space", "category": "invalid_envelope", "body": { "v": 1, "device_id": "my device", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
     { "name": "device_id too long", "category": "invalid_envelope", "body": { "v": 1, "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
     { "name": "empty readings", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "readings": [] } },
+    { "name": "no readings and no reading fields", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1" } },
     { "name": "readings not an array", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "readings": { "seq": 0 } } },
     { "name": "unknown envelope field", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "firmware": "1.2", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
     { "name": "negative epoch", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "epoch": -1, "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },

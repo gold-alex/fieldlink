@@ -30,6 +30,7 @@ export type Verdict =
   | "healthy"
   | "never_seen"
   | "ingest_down"
+  | "device_refused"
   | "sim_not_enabled"
   | "sim_data_exhausted"
   | "no_data_session"
@@ -39,6 +40,8 @@ export type Layer = "none" | "backend" | "sim" | "network" | "device";
 
 export interface CanaryResult {
   ok: boolean;
+  /** false when the probe could not be sent at all (fleet-api is misconfigured): not evidence about ingest. */
+  ran?: boolean;
   detail: string;
   latency_ms: number | null;
 }
@@ -52,7 +55,7 @@ export interface Evidence {
 export interface Diagnosis {
   verdict: Verdict;
   layer: Layer;
-  /** "high" when every layer was observed; "low" when a signal was unavailable. */
+  /** "high" when every layer the verdict rests on was observed; "low" when a signal was unavailable. */
   confidence: "high" | "low";
   summary: string;
   evidence: Evidence[];
@@ -62,6 +65,8 @@ export interface Diagnosis {
 
 export interface DiagnoseInput {
   summary: DeviceSummary;
+  /** The device's registry entry: what the backend will and will not accept from it. */
+  device?: { enabled: boolean; key_gen: number; kid: string; updated_ms: number };
   /** null when the device has no sim_card_id or the Wireless API call failed. */
   sim: SimSnapshot | null;
   sim_error: string | null;
@@ -92,9 +97,22 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
         ? "no authenticated reading has ever arrived"
         : `last reading ${fmtAge(summary.staleness_s)} ago; offline threshold is ${fmtAge(thresholdS)}`,
   });
+  const canaryRan = canary !== null && canary.ran !== false;
   if (canary) {
     evidence.push({ check: "ingest.canary", ok: canary.ok, detail: canary.detail });
+    if (!canaryRan) warnings.push(`the ingest probe could not be sent, so ingest was not checked: ${canary.detail}`);
   }
+  const { device } = input;
+  if (device) {
+    evidence.push({
+      check: "registry.device",
+      ok: device.enabled,
+      detail: device.enabled
+        ? `enabled, key ${device.kid} generation ${device.key_gen}`
+        : "disabled in the registry: ingest answers 403 to this device",
+    });
+  }
+  const sessionKnown = sim !== null && sim.live_data_session !== "unknown";
   if (sim) {
     evidence.push({
       check: "sim.status",
@@ -103,8 +121,10 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
     });
     evidence.push({
       check: "sim.live_data_session",
-      ok: sim.live_data_session !== "disconnected",
-      detail: sim.live_data_session + (sim.plmn ? ` on PLMN ${sim.plmn}` : ""),
+      ok: sim.live_data_session === "connected",
+      detail:
+        (sessionKnown ? sim.live_data_session : "unknown: the Wireless API did not say whether a data session is up") +
+        (sim.plmn ? ` on PLMN ${sim.plmn}` : ""),
     });
     if (sim.consumed_mb !== null) {
       const limited = sim.limit_mb !== null;
@@ -146,6 +166,33 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
     confidence: "high" | "low" = "high",
   ): Diagnosis => ({ verdict, layer, confidence, summary: text, evidence, warnings, next_steps: nextSteps });
 
+  // Checking in is not the same as delivering. A device whose envelopes
+  // authenticate but whose readings are all refused, repeated or numbered from
+  // an old epoch looks alive by last_seen alone.
+  const lastAccepted = summary.last_accepted_ms ?? null;
+  const acceptedAgeS = lastAccepted === null ? null : (input.now_ms - lastAccepted) / 1000;
+  const notStoring = !stale && (acceptedAgeS === null || acceptedAgeS > thresholdS);
+  const refusal =
+    summary.last_rejected && (input.now_ms - summary.last_rejected.at_ms) / 1000 <= thresholdS
+      ? summary.last_rejected
+      : null;
+
+  if (!stale && notStoring) {
+    const c = summary.counters;
+    return done(
+      "device_refused",
+      "device",
+      "The device is reaching ingest and authenticating, but none of what it sends is being stored." +
+        (refusal ? ` Last refusal: ${refusal.reason}.` : ""),
+      [
+        `Counters: ${c.duplicate} duplicate, ${c.stale_epoch} from an old sequence epoch, ${c.rejected} rejected`,
+        "Duplicates only: the device is resending readings it already delivered (stuck outbox or a replay)",
+        "Old epoch: the device re-created its store with its clock behind; the stock agent recovers by itself on the next reply",
+        "Rejected: the payload fails validation; the ingest log line for this device has the field and reason",
+      ],
+    );
+  }
+
   if (!stale) {
     // Readings are arriving, yet the SIM they are supposed to travel over is not
     // passing data. The device is fine; the claim "this telemetry is cellular" is not.
@@ -159,8 +206,8 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
     return done("healthy", "none", "Device is reporting on schedule.", []);
   }
 
-  // From here on the device is silent. Name the first layer that explains it.
-  if (canary && !canary.ok) {
+  // From here on nothing authenticated is arriving. Name the first layer that explains it.
+  if (canary && canaryRan && !canary.ok) {
     return done(
       "ingest_down",
       "backend",
@@ -213,6 +260,34 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
     }
   }
 
+  // The backend itself is turning this device away: that is not the device being silent.
+  if (device && !device.enabled) {
+    return done(
+      "device_refused",
+      "backend",
+      "The device is disabled in the registry, so ingest answers 403 to everything it sends. It keeps its readings and retries.",
+      ["PATCH /v1/devices/{id} with {\"enabled\": true} on fleet-api to let it back in"],
+    );
+  }
+  if (refusal) {
+    return done(
+      "device_refused",
+      "device",
+      `The device is reaching ingest, but its requests are being rejected after authentication: ${refusal.reason}.`,
+      [
+        "The ingest log line for this device names the field and the reason",
+        "A 400 is never retried as sent: the stock agent isolates the bad reading and dead-letters it",
+      ],
+      "high",
+    );
+  }
+  if (device && summary.key_gen !== null && summary.key_gen !== device.key_gen) {
+    warnings.push(
+      `the last request that authenticated used key generation ${summary.key_gen}; the registry now expects ` +
+        `${device.key_gen}. If the device still holds the old secret, ingest is answering 401 and the device is not silent, it is locked out`,
+    );
+  }
+
   if (summary.staleness_s === null) {
     return done(
       "never_seen",
@@ -229,13 +304,17 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
   return done(
     "device_silent",
     "device",
-    sim
-      ? "The SIM is enabled with data to spare and the ingest path is healthy, so the device itself has stopped reporting."
-      : "The ingest path is healthy but SIM state could not be checked, so this may be the device or its connectivity.",
+    !sim
+      ? "SIM state could not be checked, so this may be the device or its connectivity."
+      : !sessionKnown
+        ? "The SIM is enabled, but the Wireless API did not report whether it has a data session, so this may be the device or its connectivity."
+        : `The SIM is enabled with a live data session${
+            sim.limit_mb !== null && sim.consumed_mb !== null ? " and data to spare" : ""
+          }${canaryRan ? ", and the ingest path is healthy" : ""}, so the device itself has stopped reporting.`,
     [
       "Check device power and that the agent process is running",
-      "Check the agent log for send errors and its outbox depth",
+      "Check the agent log for send errors (401/403 mean the backend is refusing it) and its outbox depth",
     ],
-    sim && canary ? "high" : "low",
+    sim && sessionKnown && canaryRan ? "high" : "low",
   );
 }

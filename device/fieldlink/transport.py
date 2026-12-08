@@ -27,6 +27,7 @@ import contextlib
 import socket
 import ssl
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlsplit
 
@@ -75,14 +76,29 @@ class _Conn:
     down: int = 0
     buffer: bytearray = field(default_factory=bytearray)
     requests: int = 0
+    op_timeout: float = 20.0
+    #: time.monotonic() by which the request in progress must be over; None = no limit
+    deadline: float | None = None
 
     # -- raw socket, counted ------------------------------------------------
+    def _arm(self) -> None:
+        """A socket timeout bounds one read or write. The deadline bounds the whole
+        request, so a peer that sends a byte every few seconds cannot hold it open."""
+        if self.deadline is None:
+            return
+        left = self.deadline - time.monotonic()
+        if left <= 0:
+            raise TimeoutError("request deadline exceeded")
+        self.sock.settimeout(min(self.op_timeout, left))
+
     def _send_raw(self, data: bytes) -> None:
         if data:
+            self._arm()
             self.sock.sendall(data)
             self.up += len(data)
 
     def _recv_raw(self) -> bytes:
+        self._arm()
         data = self.sock.recv(65536)
         self.down += len(data)
         return data
@@ -102,7 +118,9 @@ class _Conn:
                 self._flush_tls()
                 data = self._recv_raw()
                 if not data:
-                    raise TransportError("tls", "connection closed during handshake") from None
+                    # OSError, so the caller's cleanup runs: the socket is closed
+                    # and the ClientHello already written is still counted.
+                    raise OSError("connection closed during handshake") from None
                 self.incoming.write(data)
         self._flush_tls()
 
@@ -153,9 +171,18 @@ class Uplink:
         mode: str = "keepalive",
         *,
         timeout: float = 20.0,
+        request_timeout: float | None = None,
         cafile: str | None = None,
         tls_max_version: str | None = None,
+        ipv4_only: bool = False,
+        on_connect: Callable[[socket.socket], None] | None = None,
     ):
+        """``timeout`` bounds one socket operation; ``request_timeout`` (default
+        twice that) bounds a whole request including connect and handshake.
+
+        ``on_connect`` is called with every new TCP connection before anything
+        is written to it; raising there aborts the request (stage "path"). The
+        cellular guard uses it, together with ``ipv4_only``."""
         if mode not in MODES:
             raise ValueError(f"mode must be one of {MODES}")
         parts = urlsplit(base_url)
@@ -167,6 +194,9 @@ class Uplink:
         self.base_path = parts.path.rstrip("/")
         self.mode = mode
         self.timeout = timeout
+        self.request_timeout = request_timeout if request_timeout is not None else 2 * timeout
+        self.ipv4_only = ipv4_only
+        self.on_connect = on_connect
         self._conn: _Conn | None = None
         self._session: ssl.SSLSession | None = None
         self._ctx: ssl.SSLContext | None = None
@@ -181,10 +211,16 @@ class Uplink:
         self.connections_opened = 0
 
     # -- connection management ---------------------------------------------------
-    def _open(self) -> tuple[_Conn, float, float, float | None]:
+    def _open(self, deadline: float) -> tuple[_Conn, float, float, float | None]:
         t0 = time.perf_counter()
         try:
-            infos = socket.getaddrinfo(self.host, self.port, type=socket.SOCK_STREAM)
+            # The resolver has no timeout parameter; it is the one step the deadline cannot cut short.
+            infos = socket.getaddrinfo(
+                self.host,
+                self.port,
+                family=socket.AF_INET if self.ipv4_only else socket.AF_UNSPEC,
+                type=socket.SOCK_STREAM,
+            )
         except OSError as e:
             raise TransportError("dns", str(e)) from e
         t_dns = (time.perf_counter() - t0) * 1000
@@ -193,9 +229,13 @@ class Uplink:
         sock: socket.socket | None = None
         last: OSError | None = None
         for family, kind, proto, _name, addr in infos:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                last = TimeoutError("request deadline exceeded while connecting")
+                break
             try:
                 sock = socket.socket(family, kind, proto)
-                sock.settimeout(self.timeout)
+                sock.settimeout(min(self.timeout, left))
                 sock.connect(addr)
                 break
             except OSError as e:
@@ -205,17 +245,28 @@ class Uplink:
                 sock = None
         if sock is None:
             raise TransportError("connect", str(last))
+        if self.on_connect is not None:
+            try:
+                self.on_connect(sock)
+            except Exception as e:
+                sock.close()
+                raise TransportError("path", str(e)) from e
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         t_connect = (time.perf_counter() - t1) * 1000
         self.connections_opened += 1
 
         if self._ctx is None:
-            return _Conn(sock, None, None, None), t_dns, t_connect, None
+            return (
+                _Conn(sock, None, None, None, op_timeout=self.timeout, deadline=deadline),
+                t_dns,
+                t_connect,
+                None,
+            )
 
         incoming, outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
         session = self._session if self.mode == "resume" else None
         tls = self._ctx.wrap_bio(incoming, outgoing, server_hostname=self.host, session=session)
-        conn = _Conn(sock, tls, incoming, outgoing)
+        conn = _Conn(sock, tls, incoming, outgoing, op_timeout=self.timeout, deadline=deadline)
         t2 = time.perf_counter()
         try:
             conn.handshake()
@@ -243,6 +294,8 @@ class Uplink:
     ) -> Result:
         """Send one request. Raises TransportError if no HTTP response came back."""
         reuse = self.mode == "keepalive" and self._conn is not None
+        t_start = time.perf_counter()
+        up0, down0 = self._lifetime()
         try:
             return self._request_once(method, path, headers or {}, body, reuse)
         except TransportError as e:
@@ -252,9 +305,22 @@ class Uplink:
             # deduplicates on (device_id, epoch, seq).
             if not reuse or e.stage not in ("send", "recv"):
                 raise
+            lost_up, lost_down = self._lifetime()
+            lost_up, lost_down = lost_up - up0, lost_down - down0
             result = self._request_once(method, path, headers or {}, body, False)
             result.retried = True
+            # What the caller waited and what went over the air include the
+            # attempt that died. Leaving them out would make exactly the stalled
+            # requests look like the fastest and cheapest ones.
+            result.wire_up += lost_up
+            result.wire_down += lost_down
+            result.t_total_ms = (time.perf_counter() - t_start) * 1000
             return result
+
+    def _lifetime(self) -> tuple[int, int]:
+        """Bytes written and read so far, including the connection currently held."""
+        held = self._conn
+        return self.total_up + (held.up if held else 0), self.total_down + (held.down if held else 0)
 
     def post(self, path: str, body: bytes, headers: dict[str, str] | None = None) -> Result:
         return self.request("POST", path, {"content-type": "application/json", **(headers or {})}, body)
@@ -263,14 +329,16 @@ class Uplink:
         self, method: str, path: str, headers: dict[str, str], body: bytes, reuse: bool
     ) -> Result:
         t_start = time.perf_counter()
+        deadline = time.monotonic() + self.request_timeout
         t_dns = t_connect = t_tls = None
         if reuse:
             conn = self._conn
             assert conn is not None
+            conn.deadline = deadline
         else:
             if self._conn is not None:
                 self.close()
-            conn, t_dns, t_connect, t_tls = self._open()
+            conn, t_dns, t_connect, t_tls = self._open(deadline)
         up0, down0 = conn.up, conn.down
         if not reuse:
             up0 = down0 = 0  # the handshake belongs to this request
@@ -296,9 +364,11 @@ class Uplink:
 
         try:
             status, resp_headers, resp_body, t_first, server_closes = self._read_response(conn, method)
-        except (OSError, ssl.SSLError) as e:
+        except (OSError, ssl.SSLError, ValueError) as e:
+            # ValueError: a Content-Length or chunk size that is not a number.
+            # A response this process cannot frame is a failed request, not a crash.
             self._drop(conn)
-            raise TransportError("recv", str(e)) from e
+            raise TransportError("recv", str(e) or type(e).__name__) from e
 
         session_reused = bool(conn.tls and conn.tls.session_reused)
         tls_version = conn.tls.version() if conn.tls else None
@@ -307,6 +377,7 @@ class Uplink:
             self._session = conn.tls.session or self._session
         conn.requests += 1
 
+        conn.deadline = None  # an idle kept-alive connection is not on the clock
         if keep and not server_closes:
             wire_up, wire_down = conn.up - up0, conn.down - down0
             self._conn = conn

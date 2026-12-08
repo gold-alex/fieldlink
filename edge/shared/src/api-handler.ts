@@ -122,38 +122,54 @@ export async function runCanary(deps: ApiDeps, force = false): Promise<CanaryRes
   if (!force && canaryCache && started - canaryCache.at < CANARY_CACHE_MS) return canaryCache.result;
 
   const finish = (ok: boolean, detail: string, latency: number | null): CanaryResult => {
-    const result = { ok, detail, latency_ms: latency };
+    const result: CanaryResult = { ok, ran: true, detail, latency_ms: latency };
     canaryCache = { at: deps.now(), result };
     deps.log(ok ? "info" : "error", "canary", { ...result });
     return result;
   };
 
-  if (!deps.ingestUrl) return finish(false, "INGEST_URL is not configured on fleet-api", null);
-  const master = deps.masterKey(deps.defaultKid);
-  if (!master) return finish(false, `master key for kid '${deps.defaultKid}' is not configured`, null);
+  // A probe that cannot be sent says nothing about ingest. Reporting it as
+  // "ingest is down" would send someone to the wrong function.
+  const cannotRun = (detail: string): CanaryResult => {
+    const result: CanaryResult = { ok: false, ran: false, detail, latency_ms: null };
+    canaryCache = { at: deps.now(), result };
+    deps.log("warn", "canary", { ...result });
+    return result;
+  };
+
+  if (!deps.ingestUrl) return cannotRun("INGEST_URL is not configured on fleet-api, so the probe was not sent");
 
   try {
     let record = await deps.registry.readDevice(CANARY_ID);
-    if (!record) {
+    let rekeyed = false;
+    // The probe signs with the key its registry entry names. If that key has
+    // been retired here (a master-key rotation), move the entry to the current one.
+    if (!record || !deps.masterKey(record.kid) || !record.enabled) {
       record = {
         device_id: CANARY_ID,
         sim_card_id: null,
         enabled: true,
         kid: deps.defaultKid,
-        key_gen: 1,
+        key_gen: (record?.key_gen ?? 0) + 1,
         label: "synthetic ingest probe (not a device)",
-        created_ms: started,
+        created_ms: record?.created_ms ?? started,
         updated_ms: started,
       };
+      if (!deps.masterKey(record.kid)) {
+        return cannotRun(`fleet-api has no master key for kid '${record.kid}', so the probe was not sent`);
+      }
       await deps.registry.putDevice(record);
+      rekeyed = true;
     }
+    const master = deps.masterKey(record.kid) as string;
     const secret = deriveDeviceSecret(master, CANARY_ID, record.key_gen);
-    // Wall-clock ms as seq: unique and increasing without keeping a counter.
+    // Wall-clock seconds as seq: increasing without keeping a counter. Two
+    // probes in one second make the second a duplicate, which still proves the path.
     const body = JSON.stringify({
       v: 1,
       device_id: CANARY_ID,
       sent_ts: started,
-      readings: [{ seq: started, ts: started, temp_c: 0, on_mains: true }],
+      readings: [{ seq: Math.floor(started / 1000), ts: started, temp_c: 0, on_mains: true }],
     });
     const res = await deps.fetch(`${deps.ingestUrl.replace(/\/+$/, "")}/v1/telemetry`, {
       method: "POST",
@@ -166,6 +182,10 @@ export async function runCanary(deps: ApiDeps, force = false): Promise<CanaryRes
     });
     const latency = deps.now() - started;
     const text = await res.text();
+    if (res.status === 401 && rekeyed) {
+      // Ingest caches registry entries for 30 s and is still holding the probe's old one.
+      return cannotRun("the probe's credential was just re-issued; ingest picks it up within 30 s, so this run proves nothing");
+    }
     if (res.status !== 200) return finish(false, `ingest returned HTTP ${res.status}: ${text.slice(0, 160)}`, latency);
     const parsed = JSON.parse(text) as { ok?: boolean; accepted?: number; duplicate?: number };
     if (parsed.ok !== true || (parsed.accepted ?? 0) + (parsed.duplicate ?? 0) < 1) {
@@ -203,6 +223,7 @@ async function buildRow(
   ]);
   const diagnosis = diagnose({
     summary: snapshot.summary,
+    device: { enabled: record.enabled, key_gen: record.key_gen, kid: record.kid, updated_ms: record.updated_ms },
     sim: simResult.sim,
     sim_error: simResult.error,
     canary,
@@ -304,12 +325,22 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
       const body = await readJson(req);
       if (!body) return json(400, errorBody("malformed_json"));
       // Merge over the stored config so a PUT of one field changes one field.
-      const current = (await deps.registry.getConfig()).config;
-      const merged = {
-        ...current,
-        ...body,
-        flags: { ...current.flags, ...(typeof body.flags === "object" && body.flags !== null ? body.flags : {}) },
-      };
+      // Read it uncached: merging over a 15-second-old copy would write back
+      // values another container changed in the meantime.
+      const current = (await deps.registry.readConfig()).config;
+      const unknown = Object.keys(body).filter((k) => !(k in current));
+      if (unknown.length > 0) {
+        return json(400, { ...errorBody("invalid_config"), problems: unknown.map((k) => `unknown field '${k}'`) });
+      }
+      const flags = body.flags;
+      if (flags !== undefined && (typeof flags !== "object" || flags === null || Array.isArray(flags))) {
+        return json(400, { ...errorBody("invalid_config"), problems: ["flags must be an object"] });
+      }
+      const unknownFlags = Object.keys(flags ?? {}).filter((k) => !(k in current.flags));
+      if (unknownFlags.length > 0) {
+        return json(400, { ...errorBody("invalid_config"), problems: unknownFlags.map((k) => `unknown flag '${k}'`) });
+      }
+      const merged = { ...current, ...body, flags: { ...current.flags, ...(flags ?? {}) } };
       const { config, problems } = parseConfig(JSON.stringify(merged));
       if (problems.length > 0) return json(400, { ...errorBody("invalid_config"), problems });
       await deps.registry.putConfig(config);
@@ -321,14 +352,22 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
 
   const m = /^\/v1\/devices\/([^/]+)(?:\/(.+))?$/.exec(path);
   if (!m) return json(404, errorBody("not_found"));
-  const deviceId = decodeURIComponent(m[1] as string);
+  let deviceId: string;
+  try {
+    deviceId = decodeURIComponent(m[1] as string);
+  } catch {
+    return json(400, errorBody("invalid_device_id"));
+  }
   const sub = m[2] ?? "";
   if (!DEVICE_ID_RE.test(deviceId)) return json(400, errorBody("invalid_device_id"));
   const stub = deps.devices.idFromName(deviceId);
 
   // --- provisioning ---------------------------------------------------------
   if ((sub === "provision" || sub === "rotate") && method === "POST") {
-    const body = (await readJson(req)) ?? {};
+    // An empty body means "all defaults". A body that is present but is not a
+    // JSON object is a mistake, and a rotate must not go ahead on a mistake.
+    const body = await readJson(req);
+    if (!body) return json(400, errorBody("malformed_json"));
     const existing = await deps.registry.readDevice(deviceId);
     if (sub === "rotate" && !existing) return json(404, errorBody("unknown_device"));
     const kid = typeof body.kid === "string" ? body.kid : (existing?.kid ?? deps.defaultKid);
@@ -346,7 +385,13 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
       sim_card_id: simCardId,
       enabled: existing?.enabled ?? true,
       kid,
-      key_gen: sub === "rotate" ? (existing as DeviceRecord).key_gen + 1 : (existing?.key_gen ?? 1),
+      // A new registration of an id that existed before continues after its
+      // last key generation: secrets are derived from (id, generation), so
+      // starting again at 1 would re-issue one that had been revoked.
+      key_gen:
+        sub === "rotate"
+          ? (existing as DeviceRecord).key_gen + 1
+          : (existing?.key_gen ?? (await deps.registry.keyGenFloor(deviceId)) + 1),
       ...(typeof body.label === "string"
         ? { label: body.label.slice(0, 80) }
         : existing?.label
@@ -375,6 +420,21 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
   }
 
   const record = await deps.registry.readDevice(deviceId);
+
+  if (sub === "" && method === "DELETE") {
+    // Works on an id with no registry entry too, so a delete that failed half
+    // way can be repeated, and state written by a device that was still being
+    // served from ingest's 30-second cache can be cleared afterwards.
+    if (record) await deps.registry.retireDevice(record);
+    await stub.wipe();
+    deps.log("info", "device_deleted", { device_id: deviceId, was_registered: record !== null });
+    return json(200, {
+      ok: true,
+      was_registered: record !== null,
+      note: "A device that is still sending is refused once ingest's registry cache expires (30 s). Delete again after that to clear anything it wrote in between.",
+    });
+  }
+
   if (!record) return json(404, errorBody("unknown_device"));
 
   if (sub === "" && method === "GET") {
@@ -403,13 +463,6 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
     await deps.registry.putDevice(next);
     deps.log("info", "device_updated", { device_id: deviceId, enabled: next.enabled, sim_card_id: next.sim_card_id });
     return json(200, { ok: true, device: next });
-  }
-
-  if (sub === "" && method === "DELETE") {
-    await deps.registry.deleteDevice(deviceId);
-    await stub.wipe();
-    deps.log("info", "device_deleted", { device_id: deviceId });
-    return json(200, { ok: true });
   }
 
   if (sub === "diagnose" && method === "GET") {

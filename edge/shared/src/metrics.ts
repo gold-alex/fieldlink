@@ -87,9 +87,11 @@ export function renderMetrics(rows: MetricsRow[], canary: CanaryResult | null): 
     if (s.latest) temp.samples.push([d, s.latest.temp_c]);
     const c = s.counters;
     readings.samples.push(
-      [{ ...d, outcome: "accepted" }, c.accepted],
+      // Disjoint, so the outcomes can be summed: "late" is taken out of "accepted".
+      [{ ...d, outcome: "accepted" }, c.accepted - c.late],
       [{ ...d, outcome: "late" }, c.late],
-      [{ ...d, outcome: "duplicate" }, c.duplicate + c.stale_epoch],
+      [{ ...d, outcome: "duplicate" }, c.duplicate],
+      [{ ...d, outcome: "stale_epoch" }, c.stale_epoch],
       [{ ...d, outcome: "rejected" }, c.rejected],
       [{ ...d, outcome: "lost" }, c.lost],
     );
@@ -103,7 +105,8 @@ export function renderMetrics(rows: MetricsRow[], canary: CanaryResult | null): 
       if (sim.limit_mb !== null) simLimit.samples.push([sd, sim.limit_mb]);
     }
   }
-  if (canary) {
+  // A probe that could not be sent is no sample at all: absent, not 0.
+  if (canary && canary.ran !== false) {
     canaryOk.samples.push([{}, canary.ok ? 1 : 0]);
     if (canary.latency_ms !== null) canaryMs.samples.push([{}, canary.latency_ms]);
   }

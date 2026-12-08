@@ -94,3 +94,76 @@ def test_settings_round_trip(tmp_path):
     assert again.get_setting("interval_s") == 30.0
     assert again.get_setting("acks") == ["a", "b"]
     assert sqlite3.connect(path).execute("PRAGMA journal_mode").fetchone()[0] == "wal"
+
+
+# --- regressions from an independent review of the device code ---------------------
+
+
+def test_revive_puts_dead_lettered_readings_back_in_order(tmp_path):
+    store = Store(tmp_path / "state.db")
+    for _ in range(4):
+        store.enqueue(reading())
+    store.settle([], {1: "400 schema", 2: "400 schema"})
+    assert [r["seq"] for r in store.peek(10)] == [0, 3]
+    assert store.revive([1, 2, 99]) == 2
+    assert [r["seq"] for r in store.peek(10)] == [0, 1, 2, 3]
+    assert store.dead_letters() == []
+
+
+def test_dead_letters_that_fall_off_the_table_are_counted(tmp_path, monkeypatch):
+    import fieldlink.store as store_module
+
+    monkeypatch.setattr(store_module, "MAX_DEAD", 3)
+    store = Store(tmp_path / "state.db")
+    for _ in range(5):
+        store.enqueue(reading())
+    for seq in range(5):
+        store.settle([], {seq: "rejected"})
+    assert store.stats()["dead"] == 3 and store.stats()["dead_evicted"] == 2
+
+
+def test_advance_epoch_moves_past_the_backends_and_keeps_the_counter(tmp_path):
+    store = Store(tmp_path / "state.db", now=lambda: 1_000)
+    store.enqueue(reading())
+    assert store.advance_epoch(5_000) == 5_001  # the clock is behind: go one past the backend's
+    assert store.advance_epoch(10) == 5_001  # never backwards
+    assert store.enqueue(reading())["seq"] == 1 and store.pending() == 2
+
+
+def test_a_cleared_setting_falls_back_to_the_default(tmp_path):
+    store = Store(tmp_path / "state.db")
+    store.set_setting("interval_s", 2.0)
+    store.clear_setting("interval_s")
+    assert store.get_setting("interval_s") is None and store.get_setting("interval_s", 10) == 10
+
+
+def test_sampling_and_sending_threads_can_share_the_store(tmp_path):
+    import threading
+
+    store = Store(tmp_path / "state.db")
+    errors = []
+
+    def sampler():
+        try:
+            for _ in range(300):
+                store.enqueue(reading())
+        except Exception as e:
+            errors.append(e)
+
+    def sender():
+        try:
+            for _ in range(300):
+                batch = store.peek(20)
+                store.mark_attempt([r["seq"] for r in batch])
+                store.settle([r["seq"] for r in batch])
+        except Exception as e:
+            errors.append(e)
+
+    threads = [threading.Thread(target=sampler), threading.Thread(target=sender)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    assert errors == []
+    store.settle([r["seq"] for r in store.peek(1000)])
+    assert store.pending() == 0 and store.next_seq == 300

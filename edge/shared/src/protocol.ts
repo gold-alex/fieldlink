@@ -123,14 +123,21 @@ export function parseEnvelope(body: string): ParseResult {
 
   let obj = raw;
   if (!("readings" in obj)) {
-    // Flat form: split envelope keys from reading keys.
+    // Flat form: split envelope keys from reading keys. Keys are defined, not
+    // assigned: assigning "__proto__" would set the object's prototype and let
+    // a reading's fields hide there, out of sight of the validation below.
     const env: Record<string, unknown> = {};
     const reading: Record<string, unknown> = {};
     for (const [k, v] of Object.entries(obj)) {
-      if (ENVELOPE_KEYS.has(k)) env[k] = v;
-      else reading[k] = v;
+      Object.defineProperty(ENVELOPE_KEYS.has(k) ? env : reading, k, {
+        value: v,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
     }
-    env.readings = [reading];
+    // No reading fields at all is not "one invalid reading"; it is an empty envelope.
+    env.readings = Object.keys(reading).length > 0 ? [reading] : [];
     obj = env;
   }
 

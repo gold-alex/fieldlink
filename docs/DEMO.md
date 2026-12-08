@@ -66,7 +66,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 - T3, while it is down: `./fieldlink diagnose mbp-field-01` → `NO_DATA_SESSION (layer: network)` once the Wireless API shows the SIM detached. Until it does, the verdict is `DEVICE_SILENT`; say which one you got and why.
 - Back on the network: T1 shows one `sent` line with `n` greater than 1; the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch.
 
-**Say:** sampling and sending are decoupled. The outbox is on disk, the backlog goes out as one batch, and the readings keep the time they were taken.
+**Say:** sampling and sending are decoupled: the sampler runs on its own thread, so a send that hangs in the dead zone does not cost a single reading (`agent_stop` reports `samples_missed`, which should be 0). The outbox is on disk, the backlog goes out as one batch, and the readings keep the time they were taken.
 
 ## 6. "It went quiet." Which layer? (2 min)
 
@@ -97,6 +97,8 @@ mbp-field-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
 **Do (T3):** `./fieldlink command mbp-field-01 set_interval seconds=2`
 
 **Expect:** T1 logs `command ... result=interval is now 2s` on its next report and starts reporting every 2 s. The dashboard's readings-per-minute rises.
+
+The new interval is stored in the device's state file, so it survives a restart, as a setting pushed from the cloud should. `--interval` on the command line replaces it, which is why T1 in the checklist always passes `--interval 5`: a rehearsal of this step cannot change the pace of the next run.
 
 ## 9. If time allows: rotate a key, no deploy
 

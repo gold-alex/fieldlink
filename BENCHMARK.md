@@ -43,7 +43,11 @@ The ratio between the two is itself a result: it is the factor by which "bytes m
 Everything needed is in this repository. With the backend deployed and `.env` filled in (see the README):
 
 ```bash
-# 0. Laptop tethered to the phone, every other network off. The harness refuses to start otherwise.
+# 0. Laptop tethered to the phone, every other network off. The harness refuses to start otherwise,
+#    resolves IPv4 only, and checks every connection it opens: one that is not leaving through the
+#    phone is closed unsent, recorded as a failure, and counted in meta.json (path_violations).
+#    It registers its own device (bench-01) through fleet-api; it will not send as your real
+#    device unless you pass --as-real-device.
 #    Phone: Telnyx line selected for data, Allow Cellular Data Switching off, Low Data Mode on, Wi-Fi off.
 ./fieldlink doctor --require-cellular
 
@@ -137,7 +141,7 @@ TODO(author): the projection table from `bench report`, with the rate you used a
 
 These hold whatever the numbers turn out to be.
 
-1. **The phone shares the SIM.** An iPhone used as a router sends its own traffic over the same SIM: push notifications, iCloud, system services. The SIM-side counter cannot tell that apart from telemetry. Mitigations: the idle control run measures the background rate and it is subtracted with its uncertainty stated; before running, the phone has Low Data Mode on for the Telnyx line, Background App Refresh off, and Allow Cellular Data Switching off (with it on, the phone can move data to its other line and the SIM counter would under-report). A dedicated modem would remove this problem; a phone cannot.
+1. **The phone shares the SIM.** An iPhone used as a router sends its own traffic over the same SIM: push notifications, iCloud, system services. The SIM-side counter cannot tell that apart from telemetry. Mitigations: the idle control run measures the background rate. The harness does not subtract it: the ratio it prints is labelled an upper bound, and the adjusted figure in Results is worked by hand from the idle rate, with its uncertainty stated; before running, the phone has Low Data Mode on for the Telnyx line, Background App Refresh off, and Allow Cellular Data Switching off (with it on, the phone can move data to its other line and the SIM counter would under-report). A dedicated modem would remove this problem; a phone cannot.
 2. **The laptop is chatty too.** macOS talks to the network on its own. The hotspot is joined with Low Data Mode on, other apps are closed, and the idle control captures what remains. Device-side per-request numbers are unaffected, because they are counted on the benchmark's own sockets.
 3. **The SIM counter is coarse and delayed.** Its resolution and update latency are properties of the platform that this benchmark discovers rather than assumes; `sim.jsonl` shows both. If a single cell does not move the counter measurably, only the whole-run ratio is reported and per-cell SIM deltas are omitted. The authoritative per-session record is a Wireless Detail Record report, which the harness does not automate.
 4. **One place, one time, one carrier, one device.** Latency percentiles describe this radio link during this run. They are not a statement about Telnyx's network in general, and repeating the run elsewhere would give different tails. The byte counts should transfer; the latencies will not.
@@ -146,4 +150,7 @@ These hold whatever the numbers turn out to be.
 7. **`resume` depends on the server.** Session resumption only happens if the endpoint issues tickets and honours them. `requests.jsonl` records for every request whether the session was actually resumed, and the report counts them, so a `resume` cell that silently fell back to full handshakes is visible.
 8. **The cost projection is linear.** It multiplies mean bytes per report by reports per month. It ignores retries, backlog flushes after outages, and any minimum-billing increment per data session, which would add to the bill of a device that reconnects for every report.
 9. **HTTPS only.** MQTT and CoAP are not compared. For the keep-alive case MQTT would look similar; for the reconnect-per-report case CoAP over DTLS would look very different. That is the experiment I would run next.
-10. **Loopback proves the harness, nothing more.** CI runs the harness against a local server on every push so that the tool stays honest. Those runs are labelled `NOT-CELLULAR` in their own metadata and are discarded.
+10. **The harness uses the link it is measuring.** Reading the SIM counter means calling fleet-api, over the same hotspot, on connections the device-side byte counter does not see. `meta.json` records how many such calls a run made (`harness_api_calls`), the report says so next to the ratio, and the ratio is therefore an upper bound on protocol overhead rather than a measurement of it.
+11. **Megabytes.** Device-side totals are in 10^6-byte megabytes. The SIM counter is taken at face value; if the platform's megabyte is 2^20 bytes, the SIM/device ratio shown is 4.9 % low. TODO(author): confirm which from a Wireless Detail Record and say so here.
+12. **Failed requests are left out of the byte means.** Each table gives `n ok / sent`. A cell with many failures understates what that strategy costs, because a failed handshake still went over the air.
+13. **Loopback proves the harness, nothing more.** CI runs the harness against a local server on every push so that the tool stays honest. Those runs are labelled `NOT-CELLULAR` in their own metadata and are discarded.

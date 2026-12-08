@@ -39,7 +39,15 @@ export const REORDER_HORIZON = 4096;
 /** Minutes of per-minute counters kept for rate calculations. */
 export const RATE_MINUTES = 15;
 
-export type Outcome = "accepted" | "late" | "duplicate" | "stale_epoch";
+/**
+ * A reading whose seq is further ahead than any real counter gets between two
+ * reports is a corrupt counter, not 4 billion lost readings. Accepting it would
+ * move max_seq out of reach and turn everything the device sends afterwards
+ * into "duplicate".
+ */
+export const MAX_SEQ_JUMP = 2 ** 32;
+
+export type Outcome = "accepted" | "late" | "duplicate" | "stale_epoch" | "seq_jump";
 export type AlertName = "over_temp" | "power_lost" | "low_battery";
 export const ALERT_NAMES: readonly AlertName[] = ["over_temp", "power_lost", "low_battery"];
 
@@ -85,12 +93,22 @@ export interface DeviceState {
   epoch: number;
   /** Highest seq processed in the current epoch; -1 before the first reading. */
   max_seq: number;
+  /**
+   * Lowest seq processed in the current epoch; -1 before the first reading.
+   * Nothing below it has been seen, so a reading below it is new, not a duplicate.
+   */
+  base_seq: number;
   /** Sorted ascending: seqs below max_seq that have not arrived yet. */
   missing: number[];
   /** Sorted by seq ascending, at most WINDOW_SIZE entries. */
   window: WindowEntry[];
   first_seen_ms: number | null;
+  /** Last authenticated, well-formed envelope, whether or not it carried anything new. */
   last_seen_ms: number | null;
+  /** Last time a reading was actually stored. Trails last_seen_ms when a device is only resending. */
+  last_accepted_ms: number | null;
+  /** Last envelope or reading the backend refused after authenticating it, and why. */
+  last_rejected: { at_ms: number; reason: string } | null;
   online: boolean;
   offline_since_ms: number | null;
   clock: { skew_ms: number | null; suspect: boolean };
@@ -113,6 +131,7 @@ export interface DeviceEvent {
     | "alert_cleared"
     | "gap_detected"
     | "seq_epoch_reset"
+    | "seq_rebased"
     | "clock_suspect"
     | "clock_ok";
   seq?: number;
@@ -127,6 +146,12 @@ export interface EnvelopeInput {
   recv_ms: number;
   /** Readings in this envelope that failed validation. */
   rejected_count: number;
+  /**
+   * Their seqs, where the seq itself was readable. The device will never send
+   * these again, so they must not be left open as gaps waiting to be filled.
+   */
+  rejected_seqs?: number[];
+  rejected_reason?: string;
   kid: string;
   key_gen: number;
   sim_card_id: string | null;
@@ -154,10 +179,13 @@ export function initialState(deviceId: string): DeviceState {
     sim_card_id: null,
     epoch: 0,
     max_seq: -1,
+    base_seq: -1,
     missing: [],
     window: [],
     first_seen_ms: null,
     last_seen_ms: null,
+    last_accepted_ms: null,
+    last_rejected: null,
     online: false,
     offline_since_ms: null,
     clock: { skew_ms: null, suspect: false },
@@ -327,6 +355,9 @@ export function applyEnvelope(
 
   c.envelopes += 1;
   c.rejected += input.rejected_count;
+  if (input.rejected_count > 0) {
+    state.last_rejected = { at_ms: recv, reason: input.rejected_reason ?? "reading failed validation" };
+  }
   if (state.first_seen_ms === null) state.first_seen_ms = recv;
   if (!state.online) {
     events.push({
@@ -364,6 +395,7 @@ export function applyEnvelope(
     }
     state.epoch = input.epoch;
     state.max_seq = -1;
+    state.base_seq = -1;
     state.missing = [];
     state.window = [];
   }
@@ -387,10 +419,31 @@ export function applyEnvelope(
   }
 
   // --- readings, in seq order -----------------------------------------------
-  const ordered = [...input.readings].sort((a, b) => a.seq - b.seq);
+  // Readings the function refused are walked through the same sequence logic
+  // (so they close their gap instead of being reported missing and then lost)
+  // but are never stored.
+  const refused = new Set(input.rejected_seqs ?? []);
+  for (const r of input.readings) refused.delete(r.seq);
+  const ordered: (Reading | { seq: number; refused: true })[] = [
+    ...input.readings,
+    ...[...refused].map((seq) => ({ seq, refused: true as const })),
+  ].sort((a, b) => a.seq - b.seq);
+  const baseSeq = () => state.base_seq ?? 0; // documents written before base_seq existed
+
   for (const r of ordered) {
+    const isRefused = "refused" in r;
+    // A refused reading never sets the baseline: its seq is the least trustworthy thing about it.
+    if (isRefused && state.max_seq < 0) continue;
     let outcome: Outcome;
     if (r.seq > state.max_seq) {
+      if (state.max_seq >= 0 && r.seq - state.max_seq > MAX_SEQ_JUMP) {
+        if (!isRefused) {
+          results.push({ seq: r.seq, outcome: "seq_jump" });
+          c.rejected += 1;
+          state.last_rejected = { at_ms: recv, reason: `seq ${r.seq} is implausibly far ahead of ${state.max_seq}` };
+        }
+        continue;
+      }
       // max_seq === -1 means first contact in this epoch: whatever seq arrives
       // first is the baseline, not evidence that 0..seq-1 went missing.
       if (state.max_seq >= 0 && r.seq > state.max_seq + 1) {
@@ -403,8 +456,35 @@ export function applyEnvelope(
         c.gap_events += 1;
         events.push({ at_ms: recv, type: "gap_detected", seq: r.seq, detail: { from, to, size } });
       }
+      if (state.max_seq < 0) state.base_seq = r.seq;
       state.max_seq = r.seq;
       outcome = "accepted";
+    } else if (!isRefused && baseSeq() - r.seq > MAX_SEQ_JUMP) {
+      // The mirror image of the jump guard: what is on record is implausibly
+      // far above a reading that just authenticated. The record is the
+      // corrupt side (its baseline was set by one bad seq), so start over
+      // from this reading rather than call everything after it a duplicate.
+      events.push({
+        at_ms: recv,
+        type: "seq_rebased",
+        seq: r.seq,
+        detail: { from_max_seq: state.max_seq, reason: "sequence on record was implausibly far ahead" },
+      });
+      state.missing = [];
+      state.base_seq = r.seq;
+      state.max_seq = r.seq;
+      outcome = "accepted";
+    } else if (r.seq < baseSeq()) {
+      // Below everything seen in this epoch, so it cannot be a repeat: the
+      // epoch's first requests arrived out of order. Track what lies between.
+      const to = baseSeq() - 1;
+      const keepFrom = Math.max(r.seq + 1, to - MAX_MISSING + 1);
+      const between: number[] = [];
+      for (let s = keepFrom; s <= to; s++) between.push(s);
+      c.lost += keepFrom - (r.seq + 1);
+      state.missing.unshift(...between);
+      state.base_seq = r.seq;
+      outcome = "late";
     } else {
       const i = lowerBound(state.missing, r.seq);
       if (state.missing[i] === r.seq) {
@@ -414,6 +494,7 @@ export function applyEnvelope(
         outcome = "duplicate";
       }
     }
+    if (isRefused) continue;
     results.push({ seq: r.seq, outcome });
 
     if (outcome === "duplicate") {
@@ -421,6 +502,7 @@ export function applyEnvelope(
       bumpRate(state, recv, 0, 1);
       continue;
     }
+    state.last_accepted_ms = recv;
 
     let tsAdj: number;
     if (suspect && input.sent_ts !== undefined) {
@@ -480,6 +562,10 @@ export interface DeviceSummary {
   /** Seconds since the last authenticated request; null if never seen. */
   staleness_s: number | null;
   last_seen_ms: number | null;
+  /** Last time a reading was stored; null if none ever was. */
+  last_accepted_ms: number | null;
+  /** Last refusal after authentication (bad payload, implausible seq), and why. */
+  last_rejected: { at_ms: number; reason: string } | null;
   first_seen_ms: number | null;
   offline_since_ms: number | null;
   epoch: number;
@@ -520,17 +606,22 @@ export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
   const lags = w.map((e) => e.lag_ms).sort((a, b) => a - b);
   const c = state.counters;
 
+  // Buckets are only pruned when a reading arrives, so a silent device still
+  // holds its last busy minutes. Judge "recent" against the clock, not the list.
   const nowMinute = Math.floor(nowMs / 60000);
-  const complete = state.rate.filter((b) => b[0] < nowMinute);
-  const lastMin = state.rate.find((b) => b[0] === nowMinute - 1);
+  const recent = state.rate.filter((b) => b[0] > nowMinute - RATE_MINUTES);
+  const complete = recent.filter((b) => b[0] < nowMinute);
+  const lastMin = recent.find((b) => b[0] === nowMinute - 1);
   let readingsAvg: number | null = null;
   if (complete.length > 0) {
     const oldest = (complete[0] as [number, number, number])[0];
     const minutes = Math.max(1, nowMinute - oldest);
     readingsAvg = complete.reduce((s, b) => s + b[1], 0) / Math.min(minutes, RATE_MINUTES);
+  } else if (state.rate.length > 0 && recent.length === 0) {
+    readingsAvg = 0;
   }
-  const recentAccepted = state.rate.reduce((s, b) => s + b[1], 0);
-  const recentDup = state.rate.reduce((s, b) => s + b[2], 0);
+  const recentAccepted = recent.reduce((s, b) => s + b[1], 0);
+  const recentDup = recent.reduce((s, b) => s + b[2], 0);
 
   const round = (x: number, d = 2) => Math.round(x * 10 ** d) / 10 ** d;
   const deliveredDenominator = c.accepted + c.lost + state.missing.length;
@@ -541,6 +632,9 @@ export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
     online: state.online,
     staleness_s: state.last_seen_ms === null ? null : round((nowMs - state.last_seen_ms) / 1000, 1),
     last_seen_ms: state.last_seen_ms,
+    // Documents written before this field existed: the newest stored reading is the best evidence.
+    last_accepted_ms: state.last_accepted_ms ?? w[w.length - 1]?.recv_ms ?? null,
+    last_rejected: state.last_rejected ?? null,
     first_seen_ms: state.first_seen_ms,
     offline_since_ms: state.offline_since_ms,
     epoch: state.epoch,

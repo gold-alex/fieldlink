@@ -114,7 +114,7 @@ export class Device extends StatefulActor implements DeviceActorApi {
 
     await this.ctx.storage.put(DOC_KEY, doc);
 
-    const counts = { accepted: 0, late: 0, duplicate: 0, stale_epoch: 0 };
+    const counts = { accepted: 0, late: 0, duplicate: 0, stale_epoch: 0, seq_jump: 0 };
     for (const r of results) {
       if (r.outcome === "late") {
         counts.accepted += 1;
@@ -126,6 +126,7 @@ export class Device extends StatefulActor implements DeviceActorApi {
     return {
       results,
       counts,
+      epoch: doc.state.epoch,
       alerts_active: ALERT_NAMES.filter((n) => doc.state.alerts[n].active),
       commands,
     };
@@ -138,6 +139,7 @@ export class Device extends StatefulActor implements DeviceActorApi {
   async noteRejected(reason: string, recvMs: number): Promise<void> {
     const doc = (await this._load()) ?? this._fresh();
     doc.state.counters.rejected += 1;
+    doc.state.last_rejected = { at_ms: recvMs, reason: reason.slice(0, 200) };
     if (doc.state.first_seen_ms === null) doc.state.first_seen_ms = recvMs;
     await this.ctx.storage.put(DOC_KEY, doc);
     log("warn", "envelope_rejected", { device_id: this.ctx.id, reason });

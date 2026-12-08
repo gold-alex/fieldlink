@@ -135,6 +135,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
     healthy: ['good', 'Healthy'],
     never_seen: ['neutral', 'Never seen'],
     ingest_down: ['critical', 'Ingest down'],
+    device_refused: ['serious', 'Device refused'],
     sim_not_enabled: ['serious', 'SIM not enabled'],
     sim_data_exhausted: ['critical', 'SIM out of data'],
     no_data_session: ['serious', 'No data session'],
@@ -263,8 +264,9 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
 
   function render(data) {
     var c = data.canary, el = $('canary');
-    el.className = 'status ' + (c ? (c.ok ? 'good' : 'critical') : 'neutral');
-    el.lastChild.textContent = c ? (c.ok ? 'ingest OK · ' + c.latency_ms + ' ms' : 'ingest FAILING') : 'ingest: not probed';
+    var notRun = !c || c.ran === false;
+    el.className = 'status ' + (notRun ? 'neutral' : (c.ok ? 'good' : 'critical'));
+    el.lastChild.textContent = notRun ? 'ingest: not probed' : (c.ok ? 'ingest OK · ' + c.latency_ms + ' ms' : 'ingest FAILING');
     el.title = c ? c.detail : '';
     $('updated').textContent = 'updated ' + clock(data.at_ms);
     Array.prototype.forEach.call(document.querySelectorAll('details[data-table]'), function (d) {

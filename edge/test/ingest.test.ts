@@ -76,12 +76,16 @@ describe("POST /v1/telemetry", () => {
     });
     const snap = await s.ingestDeps.devices.idFromName("d1").snapshot(T0);
     expect(snap.summary.counters).toMatchObject({ accepted: 2, rejected: 1 });
-    expect(snap.summary.gaps_open).toBe(1); // seq 1 is now a gap the device could still fill
+    // The device will never resend seq 1 (it dead-letters it), so it is not left open as a gap.
+    expect(snap.summary.gaps_open).toBe(0);
+    expect(snap.summary.counters.lost).toBe(0);
+    expect(snap.events.some((e) => e.type === "gap_detected")).toBe(false);
   });
 
   describe("authentication", () => {
     it("answers every authentication failure identically and logs the real reason", async () => {
       const s = makeStack();
+      s.masters.k2 = "a-second-master-key-0123456789abcdef0123";
       const secret = await s.provision("d1");
       const body = JSON.stringify({ v: 1, device_id: "d1", readings: [reading(0, T0)] });
       const cases: [string, Promise<Response>][] = [
@@ -137,13 +141,17 @@ describe("POST /v1/telemetry", () => {
       expect(snap.summary).toMatchObject({ kid: "k1", key_gen: 2 });
     });
 
-    it("asks the device to retry (503) when the master key is missing server-side", async () => {
+    it("answers the uniform 401 when the master key is missing server-side, and logs it as an error", async () => {
+      // 401 rather than 503: the decision is made from the key id alone, so it
+      // cannot be used to tell registered ids from unregistered ones. The agent
+      // keeps its readings on a 401 either way.
       const s = makeStack();
       const secret = await s.provision("d1");
       s.ingestDeps.masterKey = () => undefined;
       const res = await s.send("d1", secret, [reading(0, T0)]);
-      expect(res.status).toBe(503);
-      expect(res.headers.get("retry-after")).toBe("30");
+      expect(res.status).toBe(401);
+      expect(s.logs.find((l) => l.evt === "ingest")).toMatchObject({ level: "error", reason: "master_key_missing" });
+      expect((await s.ingestDeps.devices.idFromName("d1").snapshot(T0)).exists).toBe(false);
     });
   });
 
