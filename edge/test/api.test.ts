@@ -1,0 +1,286 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { CANARY_ID } from "../shared/src/api-handler";
+import { DEFAULT_CONFIG, offlineAfterMs } from "../shared/src/config";
+import { type Diagnosis } from "../shared/src/diagnose";
+import { SIM_CACHE_TTL_S } from "../shared/src/registry";
+import { SIM_ID, T0, makeStack, reading } from "./helpers";
+
+type Json = Record<string, unknown>;
+const SILENT_MS = offlineAfterMs(DEFAULT_CONFIG) + 1000;
+
+describe("fleet-api", () => {
+  beforeEach(() => {
+    vi.spyOn(console, "log").mockImplementation(() => {});
+  });
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  const stackWithDevice = async () => {
+    const s = makeStack();
+    s.sims.add({ id: SIM_ID, status: "enabled", live_data_session: "connected", consumed_mb: 3.5, limit_mb: 50 });
+    const secret = await s.provision("d1");
+    const diagnose = async () =>
+      (await (await s.api("GET", "/v1/devices/d1/diagnose?canary=fresh")).json()) as Diagnosis & Json;
+    return { ...s, secret, diagnose };
+  };
+
+  describe("access control", () => {
+    it("serves the dashboard shell publicly and nothing else", async () => {
+      const s = makeStack();
+      const page = await s.api("GET", "/", undefined, null);
+      expect(page.status).toBe(200);
+      expect(page.headers.get("content-type")).toContain("text/html");
+      expect(await page.text()).toContain("FieldLink fleet");
+      for (const path of ["/v1/fleet", "/metrics", "/v1/config", "/v1/devices/d1", "/v1/canary"]) {
+        expect((await s.api("GET", path, undefined, null)).status, path).toBe(401);
+        expect((await s.api("GET", path, undefined, "wrong-token")).status, path).toBe(401);
+      }
+    });
+
+    it("fails closed when no admin token is configured", async () => {
+      const s = makeStack();
+      s.apiDeps.adminToken = undefined;
+      expect((await s.api("GET", "/v1/fleet")).status).toBe(503);
+    });
+  });
+
+  describe("provisioning", () => {
+    it("registers a device in KV with its SIM and returns a working secret", async () => {
+      const s = makeStack();
+      const res = (await (
+        await s.api("POST", "/v1/devices/d1/provision", { sim_card_id: SIM_ID, label: "bench unit" })
+      ).json()) as { secret: string; device: Json };
+      expect(res.device).toMatchObject({ device_id: "d1", sim_card_id: SIM_ID, enabled: true, kid: "k1", key_gen: 1 });
+      expect(JSON.parse((await s.kv.get("device/d1")) as string)).toMatchObject({ sim_card_id: SIM_ID });
+      expect((await s.send("d1", res.secret, [reading(0, T0)])).status).toBe(200);
+      // Provisioning again is idempotent: same generation, same secret.
+      const again = (await (await s.api("POST", "/v1/devices/d1/provision", {})).json()) as { secret: string; device: Json };
+      expect(again.secret).toBe(res.secret);
+      expect(again.device).toMatchObject({ sim_card_id: SIM_ID, label: "bench unit" });
+    });
+
+    it("validates ids", async () => {
+      const s = makeStack();
+      expect((await s.api("POST", "/v1/devices/bad%20id/provision", {})).status).toBe(400);
+      expect((await s.api("POST", "/v1/devices/d1/provision", { sim_card_id: "x" })).status).toBe(400);
+      expect((await s.api("POST", "/v1/devices/d1/rotate")).status).toBe(404);
+      expect((await s.api("GET", "/v1/devices/nope")).status).toBe(404);
+    });
+
+    it("deleting a device removes the registry entry and wipes the actor", async () => {
+      const { api, send, secret, ingestDeps, kv } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      expect((await api("DELETE", "/v1/devices/d1")).status).toBe(200);
+      expect(await kv.get("device/d1")).toBeNull();
+      expect((await ingestDeps.devices.idFromName("d1").snapshot(T0)).exists).toBe(false);
+    });
+  });
+
+  describe("shared actor", () => {
+    it("reads through fleet-api what was written through ingest", async () => {
+      const { api, send, secret } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0, { temp_c: 22.5, battery_pct: 91 }), reading(1, T0 + 10_000)]);
+      const res = (await (await api("GET", "/v1/devices/d1")).json()) as Json & {
+        summary: { max_seq: number; counters: Json };
+        window: Json[];
+        sim: Json;
+      };
+      expect(res.exists).toBe(true);
+      expect(res.summary.max_seq).toBe(1);
+      expect(res.summary.counters).toMatchObject({ accepted: 2 });
+      expect(res.window).toHaveLength(2);
+      expect(res.sim).toMatchObject({ status: "enabled", consumed_mb: 3.5, limit_mb: 50, used_pct: 7 });
+    });
+  });
+
+  describe("diagnosis: device health vs connectivity health", () => {
+    it("healthy while the device is reporting", async () => {
+      const { send, secret, diagnose } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "healthy", layer: "none", confidence: "high" });
+      expect(d.evidence.map((e) => [e.check, e.ok])).toEqual([
+        ["device.last_seen", true],
+        ["ingest.canary", true],
+        ["sim.status", true],
+        ["sim.live_data_session", true],
+        ["sim.data_usage", true],
+      ]);
+    });
+
+    it("never_seen for a registered device with no readings", async () => {
+      const { diagnose } = await stackWithDevice();
+      expect(await diagnose()).toMatchObject({ verdict: "never_seen", layer: "device" });
+    });
+
+    it("device_silent when SIM and ingest are fine but readings stopped", async () => {
+      const { send, secret, diagnose, clock } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      clock.advance(SILENT_MS);
+      expect(await diagnose()).toMatchObject({ verdict: "device_silent", layer: "device", confidence: "high" });
+    });
+
+    it("sim_not_enabled when the SIM was put in standby: same silence, different owner", async () => {
+      const { api, send, secret, diagnose, clock } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      expect((await api("POST", "/v1/devices/d1/sim/standby")).status).toBe(202);
+      clock.advance(SILENT_MS);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "sim_not_enabled", layer: "sim" });
+      expect(d.summary).toContain("standby");
+
+      await api("POST", "/v1/devices/d1/sim/enable");
+      await send("d1", secret, [reading(1, clock.now())]);
+      expect(await diagnose()).toMatchObject({ verdict: "healthy" });
+    });
+
+    it("sim_data_exhausted when the SIM hit its data limit", async () => {
+      const { send, secret, diagnose, clock, sims } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      (sims.sims.get(SIM_ID) as { consumed_mb: number }).consumed_mb = 50;
+      clock.advance(SILENT_MS);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "sim_data_exhausted", layer: "sim" });
+      expect((d.sim as Json).status).toBe("data_limit_exceeded");
+    });
+
+    it("no_data_session when the SIM is enabled but nothing is attached", async () => {
+      const { send, secret, diagnose, clock, sims } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      (sims.sims.get(SIM_ID) as { live_data_session: string }).live_data_session = "disconnected";
+      clock.advance(SILENT_MS);
+      expect(await diagnose()).toMatchObject({ verdict: "no_data_session", layer: "network" });
+    });
+
+    it("ingest_down when the canary cannot get a reading through, whatever the SIM says", async () => {
+      const { send, secret, diagnose, clock, apiDeps } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      apiDeps.fetch = (async () => new Response("bad gateway", { status: 502 })) as typeof fetch;
+      clock.advance(SILENT_MS);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "ingest_down", layer: "backend" });
+      expect(d.evidence.find((e) => e.check === "ingest.canary")).toMatchObject({ ok: false });
+    });
+
+    it("says so, with low confidence, when the Wireless API cannot be reached", async () => {
+      const { send, secret, diagnose, clock, sims } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      clock.advance(SILENT_MS);
+      sims.failNext = true;
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "device_silent", confidence: "low" });
+      expect(d.evidence.find((e) => e.check === "sim.status")?.detail).toContain("Wireless API call failed");
+    });
+
+    it("flags telemetry that is arriving by some path other than its SIM", async () => {
+      // The laptop quietly rejoined Wi-Fi: readings keep coming, the SIM carries nothing.
+      const { send, secret, diagnose, sims } = await stackWithDevice();
+      (sims.sims.get(SIM_ID) as { live_data_session: string }).live_data_session = "disconnected";
+      await send("d1", secret, [reading(0, T0)]);
+      const d = await diagnose();
+      expect(d.verdict).toBe("healthy");
+      expect(d.warnings.join(" ")).toContain("travelling over another network");
+    });
+
+    it("warns before the data runs out", async () => {
+      const { send, secret, diagnose, sims } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      (sims.sims.get(SIM_ID) as { consumed_mb: number }).consumed_mb = 42;
+      const d = await diagnose();
+      expect(d.verdict).toBe("healthy");
+      expect(d.warnings).toContain("SIM has used 84% of its data limit");
+    });
+  });
+
+  describe("SIM status cache in KV", () => {
+    it("serves the fleet view from KV and refreshes after the TTL", async () => {
+      const { api, sims, clock } = await stackWithDevice();
+      await api("GET", "/v1/fleet");
+      await api("GET", "/v1/fleet");
+      await api("GET", "/v1/devices/d1");
+      expect(sims.calls).toBe(1);
+      clock.advance(SIM_CACHE_TTL_S * 1000 + 1);
+      await api("GET", "/v1/fleet");
+      expect(sims.calls).toBe(2);
+    });
+
+    it("drops the cached status after a SIM action", async () => {
+      const { api, sims } = await stackWithDevice();
+      await api("GET", "/v1/fleet");
+      await api("POST", "/v1/devices/d1/sim/disable");
+      const fleet = (await (await api("GET", "/v1/fleet")).json()) as { devices: { sim: Json }[] };
+      expect(fleet.devices[0]?.sim.status).toBe("disabled");
+      expect(sims.calls).toBe(2);
+    });
+  });
+
+  describe("canary", () => {
+    it("sends a signed probe through ingest and stays out of fleet views", async () => {
+      const { api, ingestDeps } = await stackWithDevice();
+      const res = (await (await api("GET", "/v1/canary")).json()) as { canary: Json };
+      expect(res.canary).toMatchObject({ ok: true });
+      expect((await ingestDeps.devices.idFromName(CANARY_ID).snapshot(T0)).summary.counters.accepted).toBe(1);
+      const fleet = (await (await api("GET", "/v1/fleet")).json()) as { devices: { device: Json }[] };
+      expect(fleet.devices.map((d) => d.device.device_id)).toEqual(["d1"]);
+    });
+
+    it("reports a clear reason when it cannot run", async () => {
+      const s = makeStack();
+      s.apiDeps.ingestUrl = undefined;
+      const res = (await (await s.api("GET", "/v1/canary")).json()) as { canary: Json };
+      expect(res.canary).toMatchObject({ ok: false, detail: "INGEST_URL is not configured on fleet-api" });
+    });
+  });
+
+  describe("config", () => {
+    it("changes one field and leaves the rest", async () => {
+      const s = makeStack();
+      const res = (await (await s.api("PUT", "/v1/config", { temp_high_c: 8, temp_clear_c: 6, flags: { watchdog: false } })).json()) as {
+        config: typeof DEFAULT_CONFIG;
+      };
+      expect(res.config).toMatchObject({ temp_high_c: 8, temp_clear_c: 6, consecutive: 3 });
+      expect(res.config.flags).toEqual({ watchdog: false, downlink: true, alerts: true });
+      const read = (await (await s.api("GET", "/v1/config")).json()) as { config: typeof DEFAULT_CONFIG };
+      expect(read.config.temp_high_c).toBe(8);
+    });
+
+    it("refuses invalid values instead of storing them", async () => {
+      const s = makeStack();
+      const res = await s.api("PUT", "/v1/config", { consecutive: 0 });
+      expect(res.status).toBe(400);
+      expect(await s.kv.get("config/fleet")).toBeNull();
+    });
+  });
+
+  it("validates downlink commands", async () => {
+    const { api } = await stackWithDevice();
+    expect((await api("POST", "/v1/devices/d1/commands", { name: "Reboot Now" })).status).toBe(400);
+    expect((await api("POST", "/v1/devices/d1/commands", { name: "ping", args: { a: { b: 1 } } })).status).toBe(400);
+    expect((await api("POST", "/v1/devices/d1/commands", { name: "ping" })).status).toBe(202);
+  });
+
+  it("exposes Prometheus metrics for the fleet", async () => {
+    const { api, send, secret } = await stackWithDevice();
+    await send("d1", secret, [reading(0, T0), reading(1, T0), reading(3, T0)]);
+    await send("d1", secret, [reading(1, T0)]);
+    const res = await api("GET", "/metrics");
+    expect(res.headers.get("content-type")).toContain("text/plain");
+    const text = await res.text();
+    for (const line of [
+      'fieldlink_device_online{device_id="d1"} 1',
+      'fieldlink_device_readings_total{device_id="d1",outcome="accepted"} 3',
+      'fieldlink_device_readings_total{device_id="d1",outcome="duplicate"} 1',
+      'fieldlink_device_duplicate_rate{device_id="d1"} 0.25',
+      'fieldlink_device_gaps_open{device_id="d1"} 1',
+      'fieldlink_device_verdict{device_id="d1",verdict="healthy"} 1',
+      `fieldlink_sim_enabled{device_id="d1",sim_card_id="${SIM_ID}",status="enabled"} 1`,
+      `fieldlink_sim_consumed_megabytes{device_id="d1",sim_card_id="${SIM_ID}"} 3.5`,
+      "fieldlink_ingest_canary_ok 1",
+      "# TYPE fieldlink_device_readings_total counter",
+    ]) {
+      expect(text).toContain(line);
+    }
+    expect(text).not.toContain(`device_id="${CANARY_ID}"`);
+  });
+});

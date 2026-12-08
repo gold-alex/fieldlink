@@ -1,0 +1,11 @@
+#!/usr/bin/env bash
+# Run the FieldLink CLI from a checkout, without installing anything:
+#   ./fieldlink doctor
+#   ./fieldlink run --require-cellular
+# Needs Python 3.11 or newer; the device code has no third-party dependencies.
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+PY="${PYTHON:-python3}"
+"$PY" -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)' 2>/dev/null \
+  || { echo "fieldlink needs Python 3.11+ (found: $("$PY" --version 2>&1)). Set PYTHON=/path/to/python3.11" >&2; exit 1; }
+PYTHONPATH="$ROOT/device${PYTHONPATH:+:$PYTHONPATH}" exec "$PY" -m fieldlink "$@"

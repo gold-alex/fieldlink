@@ -1,0 +1,92 @@
+/**
+ * telemetry-ingest — the Edge Function devices POST to over cellular.
+ *
+ * This function owns the Device actor type: it re-exports the class so the
+ * bundle ships it, and telnyx.toml binds it as env.DEVICES. The fleet-api
+ * function reaches the very same actor instances through a reference binding.
+ *
+ *   POST /v1/telemetry   signed telemetry envelope (see schema/telemetry.v1.schema.json)
+ *   GET  /               what this endpoint is, for a human who opens the URL
+ *   GET  /health[/...]   liveness/readiness probes, answered before any other work
+ */
+export { Device } from "./device-actor";
+
+import { type KvNamespace, env as ambientEnv } from "@telnyx/edge-runtime";
+import { type DeviceNamespaceLike } from "../../shared/src/actor-contract";
+import { handleIngest } from "../../shared/src/ingest-handler";
+import { makeLogger } from "../../shared/src/log";
+import { SCHEMA_VERSION } from "../../shared/src/protocol";
+import { Registry } from "../../shared/src/registry";
+
+interface Env {
+  /** [[actors]] binding = "DEVICES", type = "Device" */
+  DEVICES: DeviceNamespaceLike;
+  /** [storage.kv.FLEET_KV] */
+  FLEET_KV: KvNamespace;
+}
+
+const log = makeLogger("telemetry-ingest");
+
+// Module scope: built once per container and reused, so the registry and
+// config caches survive across requests on a warm container.
+let registry: Registry | undefined;
+
+function masterKey(kid: string): string | undefined {
+  // Secrets added with `telnyx-edge secrets add DEVICE_MASTER_KEY_K1 ...` are
+  // injected into the function as environment variables.
+  const value = process.env[`DEVICE_MASTER_KEY_${kid.toUpperCase()}`];
+  return value && value.length >= 32 ? value : undefined;
+}
+
+function json(status: number, body: unknown): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { "content-type": "application/json" },
+  });
+}
+
+export default {
+  async fetch(req: Request, handlerEnv: Env): Promise<Response> {
+    const url = new URL(req.url);
+    if (url.pathname === "/health" || url.pathname.startsWith("/health/")) {
+      return new Response("ok");
+    }
+
+    try {
+      // The handler argument and the ambient import are the same bindings
+      // object; accept either so a runtime that populates only one still works.
+      const env = { ...(ambientEnv as unknown as Partial<Env>), ...handlerEnv } as Env;
+
+      if (url.pathname === "/v1/telemetry") {
+        registry ??= new Registry(env.FLEET_KV);
+        return await handleIngest(req, {
+          devices: env.DEVICES,
+          registry,
+          masterKey,
+          now: Date.now,
+          log,
+        });
+      }
+
+      if (url.pathname === "/" && req.method === "GET") {
+        return json(200, {
+          service: "telemetry-ingest",
+          schema_version: SCHEMA_VERSION,
+          ingest: "POST /v1/telemetry",
+          auth: "Authorization: TLM1 <device_id>:<kid>:<base64url HMAC-SHA256 of the body>",
+          docs: "See the repository README: 'Telemetry schema' and 'Auth scheme'.",
+        });
+      }
+
+      return json(404, { ok: false, error: "not_found" });
+    } catch (err) {
+      // An exception that escapes the handler kills the container and drops
+      // every in-flight request with it. Nothing gets past this point.
+      log("error", "unhandled", {
+        path: url.pathname,
+        error: err instanceof Error ? err.message : String(err),
+      });
+      return json(500, { ok: false, error: "internal" });
+    }
+  },
+};

@@ -1,0 +1,36 @@
+# fleet-api — query / admin / observability. Reference binding to the shared Device actor.
+#
+# `scripts/bootstrap-telnyx.sh` fills in the REPLACE_ME values. By hand:
+#   func_id        telnyx-edge new-func --actor --name=fleet-api   (copy func_id from the scaffold)
+#   FLEET_KV id    the same namespace id as edge/ingest/telnyx.toml
+#   INGEST_URL     printed by `telnyx-edge ship` in edge/ingest
+
+name = "fleet-api"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+# Same `type` as telemetry-ingest declares, and no class in this bundle:
+# that is what makes this a reference to the actor telemetry-ingest owns.
+[[actors]]
+binding = "DEVICES"
+type    = "Device"
+
+[storage.kv.FLEET_KV]
+id = "REPLACE_ME_KV_NAMESPACE_ID"
+
+# Pre-authenticated Telnyx client: SIM status, data usage, enable/disable/standby.
+[telnyx]
+binding = "TELNYX"
+
+[env_vars]
+# Where the canary sends its signed probe.
+INGEST_URL  = "REPLACE_ME_INGEST_URL"
+DEFAULT_KID = "k1"
+
+[edge_compute]
+func_id   = "REPLACE_ME_API_FUNC_ID"
+func_name = "fleet-api"
+
+# Secrets this function reads from its environment:
+#   telnyx-edge secrets add DEVICE_MASTER_KEY_K1 "$(openssl rand -hex 32)"   (shared with telemetry-ingest)
+#   telnyx-edge secrets add FLEET_ADMIN_TOKEN    "$(openssl rand -hex 24)"

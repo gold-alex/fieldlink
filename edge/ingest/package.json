@@ -1,0 +1,14 @@
+{
+  "name": "telemetry-ingest",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ingest Edge Function + the per-device Stateful Actor (owner of the Device actor type)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@telnyx/edge-runtime": "0.16.2"
+  }
+}

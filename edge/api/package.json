@@ -1,0 +1,14 @@
+{
+  "name": "fleet-api",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Query / admin / observability Edge Function (reference binding to the shared Device actor)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@telnyx/edge-runtime": "0.16.2"
+  }
+}

@@ -1,0 +1,66 @@
+# Field notes
+
+What actually happened getting a device onto the Telnyx network and reporting through it. This file is the record the challenge asks for: modem, radio technology, APN, provisioning steps, what failed.
+
+> **TODO(author):** everything below is yours to fill in from the real run. The headings and prompts are a template. Write what happened, including the parts that did not work; delete any prompt that does not apply.
+
+## Setup as run
+
+| | |
+|---|---|
+| Date | TODO(author) |
+| Router / modem | TODO(author): iPhone model, iOS version |
+| SIM | TODO(author): Telnyx eSIM, ICCID last 4, `sim_card_id`, SIM card group and its data limit |
+| Device | TODO(author): Mac model, macOS version |
+| Sensor | AppleSmartBattery via `ioreg` (pack temperature, current, voltage, charge, charger contact) |
+| Link between device and router | TODO(author): hotspot over Wi-Fi or USB |
+| APN | `data00.telnyx` |
+| Carrier attached to | TODO(author): PLMN / carrier name |
+| Radio access technology | TODO(author): LTE / 5G NSA / ... and the band, from Field Test Mode |
+| Signal | TODO(author): RSRP / RSRQ / SINR |
+
+## Provisioning, step by step
+
+TODO(author): what you did in the portal and on the phone, in order, with how long each step took. Buying the eSIM, the SIM card group and data limit, scanning the activation code, APN, data roaming, selecting the line, enabling the hotspot.
+
+## Proof the telemetry went over cellular
+
+TODO(author): for one specific reading, show the three things together:
+
+1. the agent's start line with `route=gateway 172.20.10.1` and `require_cellular=True`
+2. the ingest log line for that `seq`, with its `via_ip`, and who that address belongs to
+3. the SIM's data counter before and after, and `live_data_session: connected`
+
+Also state how other networks were ruled out (phone Wi-Fi off, laptop Ethernet unplugged).
+
+## What failed
+
+TODO(author): each thing that did not work the first time. For each: the symptom, what you tried, what the cause was, how long it cost. Connectivity logs (`GET /v2/sim_cards/{id}/wireless_connectivity_logs`) are worth quoting here.
+
+## The thing that broke
+
+TODO(author): the debugging story for the demo. One real problem, told in order:
+
+- what you observed
+- what you first believed
+- what it actually was, and how you found out (the log line, the metric, the command)
+- what changed in the code or the docs as a result
+
+## Friction log
+
+TODO(author): notes for the Telnyx team, in the order you hit them. Docs that were unclear or wrong, CLI output that was hard to act on, defaults that surprised you, things that were pleasantly easy. Be specific: quote the page or the command.
+
+## Platform behaviour to confirm
+
+The backend was developed against in-memory stand-ins. These are the places where the real platform could differ from what the code assumes. Tick each off after checking it on the deployed backend, and note what you found.
+
+- [ ] `telnyx-edge ship` bundles `edge/ingest` and `edge/api` even though they import from `edge/shared/` outside their own directory.
+- [ ] Bindings arrive as the second argument of `fetch(request, env)`: `env.DEVICES`, `env.FLEET_KV`, `env.TELNYX`.
+- [ ] Secrets are visible to the functions as `process.env.DEVICE_MASTER_KEY_K1` and `process.env.FLEET_ADMIN_TOKEN`.
+- [ ] `fleet-api`, which ships no actor class, reaches the same `Device` instances as `telemetry-ingest` (provision through one, read through the other: `./fieldlink sim normal`).
+- [ ] The actor alarm fires close to its deadline with no traffic (`./fieldlink sim watchdog`). Note how late it was.
+- [ ] The source address reaches the function in `x-forwarded-for` or `x-real-ip`, so `via_ip` is populated. If it is under another header, change `clientIp()` in `edge/shared/src/ingest-handler.ts`.
+- [ ] `env.TELNYX.simCards.retrieve(id)` returns the fields `edge/shared/src/sim.ts` reads (`status.value`, `live_data_session`, `current_billing_period_consumed_data`, `data_limit`).
+- [ ] SIM `standby` / `enable` through the binding work, and how long each takes to take effect.
+- [ ] How quickly `current_billing_period_consumed_data` reflects traffic, and at what resolution.
+- [ ] All of `./fieldlink sim all --slow` passes against the live URLs.

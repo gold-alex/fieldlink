@@ -1,0 +1,48 @@
+{
+  "description": "connection strategy x batch size",
+  "pace_s": 1.0,
+  "cells": [
+    {
+      "name": "fresh-b1",
+      "mode": "fresh",
+      "batch": 1,
+      "requests": 200
+    },
+    {
+      "name": "resume-b1",
+      "mode": "resume",
+      "batch": 1,
+      "requests": 200
+    },
+    {
+      "name": "keepalive-b1",
+      "mode": "keepalive",
+      "batch": 1,
+      "requests": 200
+    },
+    {
+      "name": "fresh-b10",
+      "mode": "fresh",
+      "batch": 10,
+      "requests": 50
+    },
+    {
+      "name": "keepalive-b10",
+      "mode": "keepalive",
+      "batch": 10,
+      "requests": 50
+    },
+    {
+      "name": "fresh-b50",
+      "mode": "fresh",
+      "batch": 50,
+      "requests": 30
+    },
+    {
+      "name": "keepalive-b50",
+      "mode": "keepalive",
+      "batch": 50,
+      "requests": 30
+    }
+  ]
+}

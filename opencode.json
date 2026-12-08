@@ -1,0 +1,5 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugin": ["@telnyx/opencode@0.1.5"],
+  "model": "telnyx/moonshotai/Kimi-K2.6"
+}

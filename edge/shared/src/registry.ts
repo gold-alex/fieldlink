@@ -1,0 +1,190 @@
+/**
+ * Everything this system keeps in Telnyx KV, behind one small class.
+ *
+ *   device/<device_id>   registry: device -> sim_card_id, enabled flag, key generation
+ *   config/fleet         alert thresholds and feature flags (see config.ts)
+ *   sim/<sim_card_id>    short-TTL cache of SIM status from the Wireless API
+ *
+ * KV is the right primitive for all three because each is read far more often
+ * than written, is small, tolerates last-write-wins, and has to be changeable
+ * by an operator without a deploy. None of it is read-modify-write under
+ * concurrency — that kind of state belongs to the Device actor.
+ *
+ * Reads on the ingest path go through a per-container cache so a device
+ * reporting every few seconds costs one KV read per TTL, not one per request.
+ * The price is that disabling a device or changing a threshold takes up to
+ * the TTL to reach every container, which is the trade this file makes
+ * explicit in REGISTRY_CACHE_TTL_MS / CONFIG_CACHE_TTL_MS.
+ */
+import { CONFIG_KEY, DEFAULT_CONFIG, type FleetConfig, parseConfig } from "./config";
+import { DEVICE_ID_RE } from "./protocol";
+import { type SimSnapshot } from "./sim";
+
+export const REGISTRY_CACHE_TTL_MS = 30_000;
+export const REGISTRY_NEGATIVE_TTL_MS = 5_000;
+export const CONFIG_CACHE_TTL_MS = 15_000;
+export const SIM_CACHE_TTL_S = 60;
+
+/** The subset of the KV binding this code uses (matches KvNamespace). */
+export interface KvLike {
+  get(key: string): Promise<string | null>;
+  put(key: string, value: string, options?: { expirationTtl?: number }): Promise<void>;
+  delete(key: string): Promise<void>;
+  list(options?: {
+    prefix?: string;
+    limit?: number;
+    cursor?: string;
+  }): Promise<{ keys: { name: string }[]; list_complete: boolean; cursor?: string }>;
+}
+
+export interface DeviceRecord {
+  device_id: string;
+  /** Telnyx SIM card id for the SIM this device's traffic rides on. */
+  sim_card_id: string | null;
+  /** false = reject this device's requests (kill switch, no redeploy). */
+  enabled: boolean;
+  /** Which master key this device's secret was derived from. */
+  kid: string;
+  /** Bumping this invalidates the device's current secret. */
+  key_gen: number;
+  label?: string;
+  created_ms: number;
+  updated_ms: number;
+}
+
+interface CacheEntry<T> {
+  value: T;
+  expires: number;
+}
+
+const deviceKey = (id: string) => `device/${id}`;
+const simKey = (simCardId: string) => `sim/${simCardId}`;
+
+export function parseDeviceRecord(raw: string | null): DeviceRecord | null {
+  if (raw === null) return null;
+  try {
+    const o = JSON.parse(raw) as Partial<DeviceRecord>;
+    if (
+      typeof o.device_id !== "string" ||
+      !DEVICE_ID_RE.test(o.device_id) ||
+      typeof o.enabled !== "boolean" ||
+      typeof o.kid !== "string" ||
+      !Number.isInteger(o.key_gen)
+    ) {
+      return null;
+    }
+    return {
+      device_id: o.device_id,
+      sim_card_id: typeof o.sim_card_id === "string" && o.sim_card_id ? o.sim_card_id : null,
+      enabled: o.enabled,
+      kid: o.kid,
+      key_gen: o.key_gen as number,
+      ...(typeof o.label === "string" ? { label: o.label } : {}),
+      created_ms: typeof o.created_ms === "number" ? o.created_ms : 0,
+      updated_ms: typeof o.updated_ms === "number" ? o.updated_ms : 0,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export class Registry {
+  private devices = new Map<string, CacheEntry<DeviceRecord | null>>();
+  private config: CacheEntry<{ config: FleetConfig; problems: string[] }> | null = null;
+
+  constructor(
+    private readonly kv: KvLike,
+    private readonly now: () => number = Date.now,
+  ) {}
+
+  /** Cached lookup for the ingest hot path. */
+  async getDevice(deviceId: string): Promise<DeviceRecord | null> {
+    const hit = this.devices.get(deviceId);
+    const now = this.now();
+    if (hit && hit.expires > now) return hit.value;
+    let raw: string | null;
+    try {
+      raw = await this.kv.get(deviceKey(deviceId));
+    } catch (err) {
+      // KV is briefly unreachable. A device we authenticated a moment ago is
+      // better served from the expired entry than turned away; a device we
+      // know nothing about cannot be authenticated, so the error propagates.
+      if (hit?.value) return hit.value;
+      throw err;
+    }
+    const record = parseDeviceRecord(raw);
+    this.devices.set(deviceId, {
+      value: record,
+      expires: now + (record ? REGISTRY_CACHE_TTL_MS : REGISTRY_NEGATIVE_TTL_MS),
+    });
+    return record;
+  }
+
+  /** Uncached read for admin paths, where staleness would be confusing. */
+  async readDevice(deviceId: string): Promise<DeviceRecord | null> {
+    return parseDeviceRecord(await this.kv.get(deviceKey(deviceId)));
+  }
+
+  async putDevice(record: DeviceRecord): Promise<void> {
+    await this.kv.put(deviceKey(record.device_id), JSON.stringify(record));
+    this.devices.delete(record.device_id);
+  }
+
+  async deleteDevice(deviceId: string): Promise<void> {
+    await this.kv.delete(deviceKey(deviceId));
+    this.devices.delete(deviceId);
+  }
+
+  async listDeviceIds(): Promise<string[]> {
+    const ids: string[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.kv.list({ prefix: "device/", limit: 1000, ...(cursor ? { cursor } : {}) });
+      for (const k of page.keys) ids.push(k.name.slice("device/".length));
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    return ids.sort();
+  }
+
+  async getConfig(): Promise<{ config: FleetConfig; problems: string[] }> {
+    const now = this.now();
+    if (this.config && this.config.expires > now) return this.config.value;
+    let raw: string | null;
+    try {
+      raw = await this.kv.get(CONFIG_KEY);
+    } catch {
+      // Config is never worth failing a reading over: keep the last known
+      // values, or the defaults, and say so in the log.
+      const fallback = this.config?.value.config ?? DEFAULT_CONFIG;
+      return { config: fallback, problems: ["config could not be read from KV; using last known values"] };
+    }
+    const value = parseConfig(raw);
+    this.config = { value, expires: now + CONFIG_CACHE_TTL_MS };
+    return value;
+  }
+
+  async putConfig(config: FleetConfig): Promise<void> {
+    await this.kv.put(CONFIG_KEY, JSON.stringify(config));
+    this.config = null;
+  }
+
+  async getCachedSim(simCardId: string): Promise<SimSnapshot | null> {
+    const raw = await this.kv.get(simKey(simCardId));
+    if (raw === null) return null;
+    try {
+      return JSON.parse(raw) as SimSnapshot;
+    } catch {
+      return null;
+    }
+  }
+
+  async putCachedSim(snapshot: SimSnapshot): Promise<void> {
+    await this.kv.put(simKey(snapshot.sim_card_id), JSON.stringify(snapshot), {
+      expirationTtl: SIM_CACHE_TTL_S,
+    });
+  }
+
+  async dropCachedSim(simCardId: string): Promise<void> {
+    await this.kv.delete(simKey(simCardId));
+  }
+}

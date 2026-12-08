@@ -1,0 +1,134 @@
+{
+  "_comment": "Shared test vectors. 'valid' must pass the JSON Schema and both validators with nothing rejected. 'invalid_envelope' must fail the schema and be refused outright. 'invalid_reading' must fail the schema, but the validators accept the envelope and reject only the listed number of readings (one bad reading must not block a backlog). Run by edge/test/protocol.test.ts and device/tests/test_protocol.py.",
+  "vectors": [
+    {
+      "name": "minimal single reading",
+      "category": "valid",
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 0, "ts": 1765152000000, "temp_c": 21.5, "on_mains": true }] }
+    },
+    {
+      "name": "all optional fields",
+      "category": "valid",
+      "body": {
+        "v": 1,
+        "device_id": "mbp-field-01",
+        "epoch": 1765150000,
+        "sent_ts": 1765152000950,
+        "acks": ["a1b2c3d4e5f6"],
+        "readings": [
+          { "seq": 41, "ts": 1765152000000, "temp_c": 30.25, "on_mains": false, "battery_pct": 87, "current_ma": -754, "voltage_mv": 12516 }
+        ]
+      }
+    },
+    {
+      "name": "batch of three, out of order within the envelope",
+      "category": "valid",
+      "body": {
+        "v": 1,
+        "device_id": "pi.cellar_2",
+        "epoch": 7,
+        "sent_ts": 1765152030000,
+        "readings": [
+          { "seq": 12, "ts": 1765152020000, "temp_c": -18.2, "on_mains": true },
+          { "seq": 10, "ts": 1765152000000, "temp_c": -18.4, "on_mains": true },
+          { "seq": 11, "ts": 1765152010000, "temp_c": -18.3, "on_mains": true }
+        ]
+      }
+    },
+    {
+      "name": "boundary values",
+      "category": "valid",
+      "body": {
+        "v": 1,
+        "device_id": "A",
+        "epoch": 4294967295,
+        "sent_ts": 0,
+        "acks": [],
+        "readings": [{ "seq": 9007199254740991, "ts": 0, "temp_c": -90, "on_mains": false, "battery_pct": 0, "current_ma": 100000, "voltage_mv": 0 }]
+      }
+    },
+    {
+      "name": "device clock at 1970 is a clock problem, not a schema problem",
+      "category": "valid",
+      "body": { "v": 1, "device_id": "d1", "sent_ts": 5000, "readings": [{ "seq": 3, "ts": 4000, "temp_c": 20, "on_mains": true }] }
+    },
+    { "name": "missing v", "category": "invalid_envelope", "body": { "device_id": "d1", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "wrong version", "category": "invalid_envelope", "body": { "v": 2, "device_id": "d1", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "version as string", "category": "invalid_envelope", "body": { "v": "1", "device_id": "d1", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "missing device_id", "category": "invalid_envelope", "body": { "v": 1, "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "device_id with a colon", "category": "invalid_envelope", "body": { "v": 1, "device_id": "site:1", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "device_id with a space", "category": "invalid_envelope", "body": { "v": 1, "device_id": "my device", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "device_id too long", "category": "invalid_envelope", "body": { "v": 1, "device_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "empty readings", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "readings": [] } },
+    { "name": "readings not an array", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "readings": { "seq": 0 } } },
+    { "name": "unknown envelope field", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "firmware": "1.2", "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "negative epoch", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "epoch": -1, "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "fractional sent_ts", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "sent_ts": 1.5, "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    { "name": "ack that is not a command id", "category": "invalid_envelope", "body": { "v": 1, "device_id": "d1", "acks": ["has space"], "readings": [{ "seq": 0, "ts": 1, "temp_c": 20, "on_mains": true }] } },
+    {
+      "name": "seq as string",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": "7", "ts": 1, "temp_c": 20, "on_mains": true }] }
+    },
+    {
+      "name": "negative seq",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": -1, "ts": 1, "temp_c": 20, "on_mains": true }] }
+    },
+    {
+      "name": "missing temp_c",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "on_mains": true }] }
+    },
+    {
+      "name": "temp_c null (sensor read failed and firmware sent it anyway)",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": null, "on_mains": true }] }
+    },
+    {
+      "name": "temp_c out of physical range",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 3025, "on_mains": true }] }
+    },
+    {
+      "name": "on_mains as integer",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "on_mains": 1 }] }
+    },
+    {
+      "name": "unknown reading field",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "on_mains": true, "humidity": 40 }] }
+    },
+    {
+      "name": "one corrupt reading inside a good backlog",
+      "category": "invalid_reading",
+      "accepted": 3,
+      "rejected": 1,
+      "body": {
+        "v": 1,
+        "device_id": "d1",
+        "readings": [
+          { "seq": 20, "ts": 1765152000000, "temp_c": 20, "on_mains": true },
+          { "seq": 21, "ts": 1765152010000, "temp_c": 20.1, "on_mains": true },
+          { "seq": 22, "ts": 1765152020000, "temp_c": 999, "on_mains": true },
+          { "seq": 23, "ts": 1765152030000, "temp_c": 20.2, "on_mains": true }
+        ]
+      }
+    }
+  ]
+}

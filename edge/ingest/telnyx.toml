@@ -1,0 +1,25 @@
+# telemetry-ingest — owner of the Device actor type.
+#
+# `scripts/bootstrap-telnyx.sh` fills in the two REPLACE_ME values. To do it by hand:
+#   func_id        telnyx-edge new-func --actor --name=telemetry-ingest   (copy func_id from the scaffold)
+#   FLEET_KV id    telnyx-edge storage kv create --name fieldlink
+
+name = "telemetry-ingest"
+main = "src/index.ts"
+compatibility_date = "2026-05-01"
+
+# One Device instance per device_id. This function ships the class.
+[[actors]]
+binding = "DEVICES"
+type    = "Device"
+
+# Registry (device -> sim_card_id), runtime config, SIM status cache.
+[storage.kv.FLEET_KV]
+id = "REPLACE_ME_KV_NAMESPACE_ID"
+
+[edge_compute]
+func_id   = "REPLACE_ME_INGEST_FUNC_ID"
+func_name = "telemetry-ingest"
+
+# Secrets this function reads from its environment (set once per organisation):
+#   telnyx-edge secrets add DEVICE_MASTER_KEY_K1 "$(openssl rand -hex 32)"

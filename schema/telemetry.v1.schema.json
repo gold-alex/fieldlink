@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/fieldlink/telemetry.v1.schema.json",
+  "title": "FieldLink telemetry envelope v1",
+  "description": "One HTTPS POST from a device. Carries 1..100 readings so a device coming out of a dead zone can flush its backlog in a few requests instead of one TLS handshake per reading. This file is the single source of truth: the TypeScript validator (edge/shared/src/protocol.ts) and the Python validator (device/fieldlink/protocol.py) are both tested against the vectors in schema/vectors/.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["v", "device_id", "readings"],
+  "properties": {
+    "v": {
+      "const": 1,
+      "description": "Schema version. New or changed fields bump this; unknown fields are rejected rather than ignored."
+    },
+    "device_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$",
+      "description": "Stable device identity. Also the Stateful Actor instance name and the KV registry key, so it is restricted to characters valid in both."
+    },
+    "epoch": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295,
+      "default": 0,
+      "description": "Sequence epoch. A device sets this once, when it creates its persistent seq counter (unix seconds). If the counter is ever lost (reflash, wiped storage) the device starts a new, larger epoch and seq restarts at 0. The backend orders by (epoch, seq), so a reset is a recorded event rather than a wall of 'duplicate' rejections."
+    },
+    "sent_ts": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991,
+      "description": "Device clock (unix ms) at the moment this request was transmitted. Lets the backend separate queue delay (sent_ts - ts, immune to clock skew) from clock error (server receive time - sent_ts)."
+    },
+    "acks": {
+      "type": "array",
+      "maxItems": 32,
+      "items": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,40}$" },
+      "description": "IDs of downlink commands the device has applied since its last report."
+    },
+    "readings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100,
+      "items": { "$ref": "#/$defs/reading" }
+    }
+  },
+  "$defs": {
+    "reading": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["seq", "ts", "temp_c", "on_mains"],
+      "properties": {
+        "seq": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Monotonic per-device counter, persisted on the device across restarts. Assigned when the reading is sampled, not when it is sent."
+        },
+        "ts": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "description": "Device clock (unix ms) when the sensor was sampled."
+        },
+        "temp_c": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 200,
+          "description": "Temperature in degrees Celsius from a physical sensor."
+        },
+        "on_mains": {
+          "type": "boolean",
+          "description": "True while external power is present; false while running on battery."
+        },
+        "battery_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "State of charge. Omitted by devices with no battery."
+        },
+        "current_ma": {
+          "type": "number",
+          "minimum": -100000,
+          "maximum": 100000,
+          "description": "Battery current in mA. Negative while discharging."
+        },
+        "voltage_mv": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Battery or supply voltage in mV."
+        }
+      }
+    }
+  }
+}

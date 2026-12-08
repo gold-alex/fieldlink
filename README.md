@@ -1,0 +1,400 @@
+# FieldLink
+
+A starter kit for cellular telemetry on Telnyx: a device behind a Telnyx SIM reports sensor readings to a backend that runs entirely on Telnyx Edge Compute, and an operator can tell within a minute whether a quiet device is a device problem, a backend problem or a SIM problem.
+
+It is my submission for the Telnyx "Connected Devices: IoT & Wireless" challenge. The use case is a field asset with battery backup (a pump controller, a generator, a cold room): it reports temperature, whether it is on mains power, battery charge and current draw.
+
+```
+ sensor ─▶ device agent ─▶ iPhone hotspot ─▶ Telnyx mobile core ─▶ telemetry-ingest ─▶ Device actor
+           (Python,        (Telnyx eSIM,                           (Edge Function,     (one per device:
+            outbox on       APN data00.telnyx)                      HMAC auth,          dedupe, window,
+            disk)                                                   validation)         alerts, watchdog)
+                                                                          │                    ▲
+                                                                          ▼                    │ shared actor
+                                                                    Telnyx KV            fleet-api ─▶ Telnyx Wireless API
+                                                                    (registry, config,   (dashboard, metrics, diagnose,
+                                                                     SIM status cache)    SIM enable / disable / standby)
+```
+
+## Status
+
+> **TODO(author):** replace this block once the backend is deployed and the cellular runs are done.
+
+| | |
+|---|---|
+| Live ingest URL | TODO(author): `https://telemetry-ingest-<prefix>.telnyxcompute.com/v1/telemetry` |
+| Dashboard | TODO(author): `https://fleet-api-<prefix>.telnyxcompute.com/` (needs the admin token) |
+| Reviewer access | A device credential and the admin token are shared privately on request; neither is in this repository. |
+
+What has been verified, and where:
+
+| Claim | How it is checked | State |
+|---|---|---|
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 116 backend tests; 12 simulator scenarios (81 assertions) against the two function entry points | passing locally and in CI |
+| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 94 device tests, including TLS on loopback | passing locally and in CI |
+| The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | TODO(author) |
+| Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, `via_ip` in ingest logs, SIM data counter | TODO(author) |
+| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
+
+## Try it in five minutes, with no hardware and no account
+
+Needs Node 22.12+ (CI uses 24) and Python 3.11+.
+
+```bash
+git clone <this repo> && cd <this repo>
+cd edge && npm ci && npm run dev          # terminal 1: local backend
+```
+
+`npm run dev` runs the two real function entry points against in-memory stand-ins for the actor runtime, KV and the Wireless API. It prints a dashboard link and the environment to use:
+
+```
+FieldLink local backend (in-memory fakes; not the Telnyx platform)
+  ingest     http://127.0.0.1:8787/v1/telemetry
+  dashboard  http://127.0.0.1:8788/#token=local-dev-admin-token
+```
+
+```bash
+# terminal 2
+export INGEST_URL=http://127.0.0.1:8787 FLEET_API_URL=http://127.0.0.1:8788 FLEET_ADMIN_TOKEN=local-dev-admin-token
+
+./fieldlink sim stream --overtemp-at 20 --powerloss-at 50   # a pretend device; watch the dashboard
+./fieldlink sim all                                          # 12 end-to-end scenarios, about 2 s
+```
+
+`sim stream` sends synthetic readings as a device named `sim-demo` and injects an over-temperature excursion and a power cut on a timer. `sim all` is the test suite for the claims in this README:
+
+```
+simulator run e3e7e8 against http://127.0.0.1:8787
+  normal: In-order readings, one per request: each accepted once, state matches.
+    -> passed (10/10 checks)
+  duplicates: A device that never saw the response sends the same reading again.
+    -> passed (6/6 checks)
+  reorder: Readings arrive out of order: late ones are kept, not dropped as 'old'.
+    -> passed (8/8 checks)
+  burst: A backlog flushed after a dead zone, with the retries racing each other.
+      note  750 readings in 9 concurrent requests took 12 ms
+    -> passed (7/7 checks)
+  ...
+12 scenarios passed (81 checks)
+```
+
+Both commands work unchanged against a deployed backend: point the three variables at it.
+
+## Zero to a first real reading over cellular, in about 15 minutes
+
+### What you need
+
+| | |
+|---|---|
+| A Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI |
+| A Telnyx eSIM | Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit (I used TODO(author) MB) so a mistake cannot run up a bill |
+| A cellular router | An unlocked eSIM-capable iPhone with Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM works the same way |
+| A device with a sensor | A Mac laptop (its battery controller is the sensor: pack temperature, current, voltage, charge, charger contact) or a Linux board such as a Raspberry Pi |
+| Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ |
+
+### 1. Put the eSIM on the phone (about 5 minutes)
+
+1. iPhone: Settings → Cellular → Add eSIM → Use QR Code, and scan the activation code from the Telnyx portal. The code is single-use.
+2. Settings → Cellular → select the Telnyx line → turn **Data Roaming on**. A Telnyx SIM attaches to partner networks, so with roaming off it registers and then passes no data.
+3. Same screen → Cellular Data Network → set the APN to `data00.telnyx` in both the **Cellular Data** and the **Personal Hotspot** sections, and leave the other fields empty.
+4. Settings → Cellular → Cellular Data → choose the Telnyx line.
+5. Turn **Wi-Fi off on the phone**, so the phone itself has no other way out.
+6. Settings → Personal Hotspot → Allow Others to Join.
+7. On the laptop, join the hotspot and disconnect every other network (unplug Ethernet).
+
+> **TODO(author):** note here anything that differed on your iPhone model and iOS version, and move the full account to [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
+
+Note the SIM's id (a UUID, shown in the portal and returned by `GET /v2/sim_cards`). It is what ties the device to its SIM in the registry.
+
+### 2. Deploy the backend (about 5 minutes)
+
+```bash
+telnyx-edge auth login
+scripts/bootstrap-telnyx.sh
+```
+
+The script is idempotent and prints each step: it creates the KV namespace, two secrets (`DEVICE_MASTER_KEY_K1`, `FLEET_ADMIN_TOKEN`), registers both functions, creates the Telnyx API binding, writes the resulting ids into the two `telnyx.toml` files, runs `telnyx-edge ship` for each function and writes the URLs and the admin token to `.env`.
+
+> **TODO(author):** paste the real output of a clean run here. The script was written from the CLI's `--help` and the Edge Compute docs; the steps it automates are listed at the top of the file if any of them needs doing by hand.
+
+```bash
+curl -s "$INGEST_URL/health"      # -> ok
+```
+
+### 3. Register the device and send (about 2 minutes)
+
+```bash
+./fieldlink provision mbp-field-01 --sim <sim_card_id> >> .env
+./fieldlink doctor --require-cellular
+```
+
+```
+[ ok ] sensor       macOS AppleSmartBattery (...) -> {"temp_c": 30.77, "on_mains": false, "battery_pct": 90.0, "current_ma": -496, "voltage_mv": 12238}
+[ ok ] route        gateway 172.20.10.1 via en0 (matches the cellular router)
+[ ok ] device id    mbp-field-01
+[ ok ] secret       DEVICE_SECRET looks right (64 hex)
+[ ok ] backend      GET https://telemetry-ingest-.../health -> 200 in ... ms (TLSv1.3, ... B up / ... B down on the wire)
+```
+
+```bash
+./fieldlink run --require-cellular
+```
+
+```
+21:26:03 INFO  agent_start    device_id=mbp-field-01 sensor=macOS AppleSmartBattery (...) interval_s=10 mode=keepalive require_cellular=True route=gateway 172.20.10.1 via en0 ...
+21:26:03 INFO  sent           n=1 seq_min=0 seq_max=0 pending=0 accepted=1 duplicate=0 temp_c=30.64 on_mains=True status=200 rtt_ms=... wire_up=... wire_down=... new_conn=True
+```
+
+Open the dashboard URL from `.env`, paste the admin token, and the device is there. Pull the charger out: `power_lost` is raised on the next reading.
+
+### How you know it really went over cellular
+
+Three independent checks, because "it works" does not prove which path it took:
+
+1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way.
+2. **On the backend:** each ingest log line carries `via_ip`, the source address the request arrived from. It should belong to the mobile network, not to your home ISP.
+3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data.
+
+The route check proves only the first hop, which is why the other two exist. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
+
+## Telemetry schema
+
+`POST /v1/telemetry`, `Content-Type: application/json`. The source of truth is [schema/telemetry.v1.schema.json](schema/telemetry.v1.schema.json); both implementations are tested against the vectors in [schema/vectors/](schema/vectors/).
+
+```json
+{
+  "v": 1,
+  "device_id": "mbp-field-01",
+  "epoch": 1796703963,
+  "sent_ts": 1796703970950,
+  "acks": ["3f9c1a2b7d10"],
+  "readings": [
+    { "seq": 41, "ts": 1796703970000, "temp_c": 30.64, "on_mains": false,
+      "battery_pct": 90.0, "current_ma": -496, "voltage_mv": 12238 }
+  ]
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `v` | yes | Schema version. `1`. |
+| `device_id` | yes | 1 to 64 of `A-Z a-z 0-9 . _ -`. Must equal the id in the signature. |
+| `readings` | yes | 1 to 100 readings. A backlog goes out as batches, not as 100 requests. |
+| `readings[].seq` | yes | Device-side counter, strictly increasing within an `epoch`, persisted across restarts. |
+| `readings[].ts` | yes | Device clock at sampling time, Unix milliseconds. |
+| `readings[].temp_c` | yes | Temperature in °C, −90 to 200. |
+| `readings[].on_mains` | yes | `true` while external power is present. |
+| `readings[].battery_pct`, `current_ma`, `voltage_mv` | no | Battery charge, pack current (negative while discharging), pack voltage. |
+| `epoch` | no (0) | Identifies one run of the `seq` counter. A device that loses its counter starts a new, larger epoch. |
+| `sent_ts` | no | Device clock at send time. Lets the backend measure the device's clock error and tell an old reading from a wrong clock. |
+| `acks` | no | Ids of downlink commands the device has applied. |
+
+Unknown fields are rejected rather than ignored, so a typo in firmware fails loudly on the first request instead of silently dropping a metric. A single reading may also be sent flat (`{"v":1,"device_id":"d1","seq":7,"ts":...,"temp_c":21.5,"on_mains":true}`).
+
+Responses:
+
+| Status | Body | The device should |
+|---|---|---|
+| 200 | `{"ok":true,"accepted":2,"duplicate":1,"rejected":[{"seq":9,"reason":"temp_c out of range [-90, 200]"}],"alerts":["power_lost"],"cmds":[...]}` | Drop everything it sent from its outbox. `rejected`, `alerts` and `cmds` appear only when non-empty. |
+| 400 | `{"ok":false,"error":"schema","details":[...],"req_id":"..."}` | Not retry. The request can never succeed. |
+| 401 | `{"ok":false,"error":"unauthorized",...}` | Keep its readings and fix its credentials. Every authentication failure returns this same body. |
+| 403 | `{"ok":false,"error":"device_disabled",...}` | Keep its readings. An operator disabled the device. |
+| 413 | `{"ok":false,"error":"payload_too_large",...}` | Send smaller batches. The limit is 64 KiB. |
+| 503 | `{"ok":false,"error":"actor_unavailable",...}` + `Retry-After` (also `registry_unavailable`, `key_unavailable`) | Retry with backoff. The fault is on the backend's side and nothing was recorded. |
+
+## Auth scheme
+
+Per-device HMAC-SHA256 over the exact request body.
+
+```
+Authorization: TLM1 <device_id>:<kid>:<base64url(signature)>
+
+signature     = HMAC_SHA256(device_secret, "TLM1\n" + device_id + "\n" + kid + "\n" + body)
+device_secret = HMAC_SHA256(master_key[kid], "tlm1:device:" + device_id + ":" + key_gen)
+```
+
+Device secrets are derived, not stored. The backend holds one master key per `kid` as a Telnyx secret and nothing per device; the KV registry entry for a device holds its `kid` and `key_gen` (both non-secret) and its `sim_card_id`. A leaked registry reveals no keys, and a leaked device secret compromises one device.
+
+**Rotation**, at two levels and with no redeploy for the common one:
+
+- *One device* (lost, cloned, decommissioned): `./fieldlink rotate <device>` increments `key_gen` in KV and prints the new secret. The old secret stops verifying when ingest's 30-second registry cache expires. `sim rotate` tests exactly this.
+- *The master key*: add `DEVICE_MASTER_KEY_K2`, ship, re-provision devices with `kid=k2` at their own pace while both keys are loaded, then delete `K1`. A device's registry entry names the one `kid` it may use, so a device that has moved to `k2` cannot be reached with `k1` any more.
+
+**Deliberate choices:**
+
+- *No timestamp freshness window.* A device that sat in a dead zone legitimately delivers hours-old signed requests. A freshness check would reject precisely the traffic store-and-forward exists for. Replay is neutralised one layer down: a replayed request carries `seq` values the actor has already processed, and counts as a duplicate.
+- *Uniform 401.* Unknown device, wrong key, wrong `kid` and malformed header are indistinguishable from outside, so the endpoint cannot be used to enumerate device ids. The real reason is in the ingest log.
+- *Validation before the actor.* An unauthenticated request never creates actor state; `sim badauth` asserts it.
+
+HMAC with a shared secret was chosen over mTLS or signed JWTs because it runs on anything (a microcontroller can compute HMAC-SHA256), costs 43 bytes per request, and needs no certificate lifecycle on the device. The trade-off is that the backend can forge device messages; for a single-tenant fleet that is acceptable.
+
+## The four hard inputs
+
+| Input | What happens | Proof |
+|---|---|---|
+| **Duplicate** (lost response, device retries) | Counted as `duplicate`, answered 200 so the device stops retrying. State is unchanged. | `sim duplicates`; 50 racing copies in `edge/test/actor.test.ts` |
+| **Out of order** (late reading after a newer one) | Accepted as `late` if its `seq` is a known gap; stored in `seq` order; "latest" stays the highest `seq`. | `sim reorder`; `edge/test/device-state.test.ts` |
+| **Burst** (backlog after a dead zone) | Up to 100 readings per request, applied in one actor turn. Alerts are evaluated per reading in `seq` order and stamped with device time, so an excursion that began and ended inside the dead zone is still recorded. | `sim burst` (750 readings, 9 concurrent requests, exact counts) |
+| **Malformed** | Envelope errors are 400 with a reason. A bad reading inside a good batch is rejected individually and the rest are accepted, so one corrupt reading cannot wedge a backlog. | `sim malformed`; `schema/vectors/` |
+
+The challenge's sample actor drops anything with `seq <= lastSeq`. That one comparison loses every late reading (they look "old") and, after a device reset, every reading until the counter climbs past its previous value. Here the actor keeps `max_seq` plus a bounded sorted list of the `seq` values it has not seen yet, and an `epoch`:
+
+- `seq > max_seq`: accept; any skipped values become open gaps.
+- `seq` is an open gap: accept as late and close the gap.
+- otherwise: duplicate.
+- a larger `epoch`: the device restarted its counter; reset tracking instead of discarding its readings.
+- the first `seq` ever seen sets the baseline, so a device that joins at `seq` 5000 does not report 5000 missing readings.
+
+Memory is bounded: at most 256 open gaps, and a gap more than 4096 behind is given up on and counted as `lost`.
+
+**Clock skew.** If `sent_ts` disagrees with server time by more than `max_clock_skew_s`, the device clock is wrong rather than the reading old, and each reading's time is rebuilt as server receive time minus the reading's age (`sent_ts − ts`). The original `ts` is kept alongside. A reading that is hours old with an accurate `sent_ts` is a backlog, and is left alone. `sim skew` sends readings from a device that believes it is the year 2000.
+
+## Where state lives, and why
+
+| | Holds | Why there |
+|---|---|---|
+| **Edge Function** `telemetry-ingest` | Nothing between requests. Size cap, signature check, schema validation, config lookup, one actor call. | Everything here can be decided from the request plus cached read-mostly data, so it scales out freely and a bad request costs almost nothing. |
+| **Stateful Actor** `Device`, one per `device_id` | Latest reading, rolling window of 60, last seen, highest `seq` and open gaps, alert state, counters, command queue, the watchdog alarm. One storage key, so every update commits or does not. | Everything that is read, modified and written back per reading. An actor runs one call at a time, which is the entire dedupe correctness argument: two copies of a reading cannot both observe "not seen yet". |
+| **Telnyx KV** | `device/<id>` registry (`sim_card_id`, `kid`, `key_gen`, `enabled`), `config/fleet` (thresholds, reporting interval, feature flags), `sim/<id>` SIM status cache with a 60 s TTL. | Read on every request, written by an operator a few times a day, fine if a change takes seconds to spread. Last-write-wins is acceptable for all three. KV is not used for anything that needs read-modify-write. |
+
+The actor is **shared**: `telemetry-ingest` owns the type and ships the class; `fleet-api` declares the same type with a reference binding and ships no class at all, so both functions reach the same instances. `npm run bundle` fails CI if the class ever ends up in the `fleet-api` bundle.
+
+Config reaches the actor as an argument of each ingest call, not as actor state, so changing a threshold in KV (`PUT /v1/config`) takes effect within the 15-second config cache and needs no deploy and no migration.
+
+## Observability
+
+**One structured log line per ingest call**, whatever the outcome:
+
+```json
+{"ts":"2026-12-08T04:26:05.420Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"84691a31fbb0","device_id":"mbp-field-01","status":200,"outcome":"accepted","latency_ms":0,"via_ip":"127.0.0.1","bytes_in":208,"n":1,"seq":2,"epoch":1796703963,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":2,"lag_oldest_ms":2,"skew_ms":1,"alerts":["power_lost"]}
+```
+
+`outcome` is `accepted`, `duplicate`, `rejected`, `mixed` or `error`. Rejections carry a `reason`; the same `req_id` is returned to the device, so a device-side log line can be matched to its server-side one. (This example is from the local backend, hence `127.0.0.1`.)
+
+**Signals beyond logs:**
+
+| Signal | Where | What it tells you |
+|---|---|---|
+| Last seen / staleness per device | actor → dashboard, `fieldlink_device_staleness_seconds` | Is it reporting? |
+| Readings per minute | `fieldlink_device_readings_last_minute` | Is it reporting at the rate it should? |
+| Ingest lag p50 / p95 | `fieldlink_device_ingest_lag_ms` | Server receive time minus device timestamp. Rises when the link is slow or the device is draining a backlog. |
+| Duplicate rate | `fieldlink_device_duplicate_rate` | Responses are being lost on the way back (a flaky downlink looks like this). |
+| Delivery rate, open gaps | `fieldlink_device_delivery_rate`, `fieldlink_device_gaps_open` | Readings that were sampled and never arrived. |
+| SIM data used vs limit | `fieldlink_sim_consumed_megabytes`, `fieldlink_sim_data_limit_megabytes` | How close the SIM is to cutting itself off. |
+| Ingest canary | `fieldlink_ingest_canary_ok` | A signed probe through the public ingest URL, all the way into an actor and back. |
+
+`GET /metrics` on `fleet-api` serves these in Prometheus text format. The dashboard at `/` shows the same per device, and the platform's own view is one command away: `telnyx-edge logs telemetry-ingest --tail`, `telnyx-edge metrics telemetry-ingest`, `telnyx-edge actors logs Device --tail`.
+
+### "The device went quiet." Which of three things is it?
+
+`./fieldlink diagnose <device>` (or the dashboard, or `GET /v1/devices/<id>/diagnose`) answers in one call by checking one signal per layer, in the order that rules the most out:
+
+| Question | Signal | If it fails, the verdict is |
+|---|---|---|
+| Is the backend working at all? | The canary: a signed reading sent through the public ingest URL right now | `ingest_down`. Silence says nothing about any device. |
+| Is the SIM allowed to pass data? | Wireless API, read live: `status`, data used against the limit | `sim_not_enabled` or `sim_data_exhausted`. The device is probably fine. |
+| Is the SIM on the network? | Wireless API: `live_data_session` | `no_data_session`. No coverage, or the router is off. |
+| None of the above | | `device_silent`. Connectivity is healthy and the device still is not reporting. |
+
+So the three cases the challenge asks about are separated like this:
+
+- **(a) the device went silent:** canary passes, SIM is `enabled` with data left and a live session, last reading is older than the threshold → `device_silent`.
+- **(b) ingest broke:** canary fails → `ingest_down`, for every device at once. The dashboard header shows it without opening any device.
+- **(c) the SIM is disabled or out of data:** canary passes, SIM is `disabled` / `standby` / `data_limit_exceeded` → `sim_not_enabled` or `sim_data_exhausted`.
+
+The "within a minute" part comes from the actor's own alarm. Every reading re-arms it for `expected_interval_s × offline_after_missed + 5 s` (35 s by default). If it fires, the actor marks the device offline and records the event with nothing calling in, so staleness is detected by the backend rather than by someone noticing a flat chart.
+
+When the device *is* reporting but its mapped SIM carries no data, the diagnosis says so too: that is telemetry arriving over the wrong network.
+
+```
+mbp-field-01: HEALTHY  (layer: none, confidence: high)
+  Device is reporting on schedule.
+
+  [ok ] device.last_seen         last reading 13s ago; offline threshold is 35s
+  [ok ] ingest.canary            signed probe accepted end to end in 2 ms
+  [BAD] sim.status               standby
+  [BAD] sim.live_data_session    disconnected on PLMN 310-260
+  [ok ] sim.data_usage           1.25 MB of 100.00 MB (1.3%, limit from sim)
+  warning: alert active: power_lost
+  warning: readings are arriving while the mapped SIM is 'standby': they are travelling over another network, the registry maps the wrong sim_card_id, or the SIM state has not caught up yet
+```
+
+(Output from the local backend, whose SIM is a stand-in. [docs/DEMO.md](docs/DEMO.md) runs the same commands against the real SIM.)
+
+## Beyond the requirements
+
+- **Heartbeat watchdog** on actor alarms, described above.
+- **Downlink commands.** `./fieldlink command <device> set_interval seconds=60` queues a command in the actor; it rides back on the device's next ingest response, is re-sent until the device acknowledges it, and is applied once however many times it is delivered.
+- **Runtime config.** `./fieldlink config temp_high_c=8 flags.watchdog=false` changes thresholds and feature flags in KV; ingest picks them up within 15 seconds.
+- **SIM actions.** `./fieldlink sim-action <device> standby|enable|disable` through the Wireless API binding, for cutting off a misbehaving device from the same place you diagnose it.
+- **Data-usage awareness.** A warning when the SIM passes `data_warn_pct` (80%) of its limit, and another when a SIM has no limit at all.
+
+## Cost and reporting interval
+
+On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, compared against what the SIM was billed, and projected onto reporting intervals.
+
+> **TODO(author):** two or three sentences with the measured headline numbers and the interval you would recommend for this use case, once the cellular run is in.
+
+## What changes at 10,000 devices
+
+What holds as it is: per-device state is one actor each, so there is no shared hot key and no cross-device lock; ingest is stateless; device secrets are derived, so there is no key database to scale.
+
+What I would change first:
+
+1. **The fleet view.** `GET /v1/fleet` and `/metrics` call every device's actor on each request. That is fine for tens of devices and wrong for thousands. Actors should push state changes (online/offline, alert raised) to a small set of aggregator actors, and the fleet view should read those.
+2. **Listing devices.** The registry is listed by KV prefix. Past a few thousand keys that needs pagination and a cached index.
+3. **SIM status.** One Wireless API read per SIM per minute becomes 10,000 a minute. Poll in batches with `GET /v2/sim_cards?filter[...]`, and react to events instead of polling where possible.
+4. **Thundering herd.** After a regional outage every device flushes at once. The agent already jitters its backoff; at this size the ingest function should also shed load with 429 and `Retry-After`, which the agent honours.
+5. **History.** The actor keeps the last 60 readings. Long-term storage belongs in a time-series store fed from ingest, not in actors.
+6. **Provisioning.** One HTTP call per device is fine by hand; a fleet needs bulk provisioning and secrets injected at manufacture.
+
+## Repository layout
+
+```
+schema/            telemetry.v1.schema.json and cross-language test vectors
+edge/
+  shared/src/      protocol, auth, per-device state machine, diagnosis, metrics, dashboard (pure, no platform imports)
+  ingest/          telemetry-ingest function + the Device actor class     (telnyx.toml)
+  api/             fleet-api function                                      (telnyx.toml)
+  local/           in-memory actor runtime, KV and SIM API; `npm run dev`
+  test/            vitest suites
+device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor drivers, simulator, benchmark harness
+bench/             plan.json and results/ (raw per-request data, committed)
+scripts/           bootstrap-telnyx.sh, e2e-local.sh, check-repo.sh
+docs/              DEMO.md, ARCHITECTURE.md, FIELD-NOTES.md
+```
+
+The device side has no third-party dependencies: it has to run on a fresh Raspberry Pi OS image, or a laptop behind a metered hotspot, without downloading packages. Backend dependencies are pinned to exact versions with a lockfile.
+
+## Development
+
+```bash
+cd edge && npm ci
+npm run check                  # typecheck + 116 tests + bundle check
+
+cd ../device
+python -m pip install pytest==9.2.0 ruff==0.17.6
+ruff check . && python -m pytest          # 94 tests
+
+scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
+```
+
+CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above on every push, on Python 3.11 and 3.13, plus a check that no credential or environment file is tracked.
+
+## Limits and known gaps
+
+- **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the exact shape of Wireless API responses are only real on Telnyx.
+- **A phone is a noisy router.** The iPhone uses the same SIM for its own traffic, which makes SIM-side byte accounting harder than with a dedicated modem. BENCHMARK.md treats this as its main threat to validity.
+- **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
+- **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
+- **One region, one SIM, one device.** Nothing here has been run as a fleet.
+
+## AI tooling
+
+`opencode.json` enables [`@telnyx/opencode`](https://www.npmjs.com/package/@telnyx/opencode), which adds Telnyx Inference as an OpenCode provider (`opencode auth login --provider telnyx --method "API Key"`).
+
+> **TODO(author):** say plainly which parts of this project were built with which tools and models, and what that was like. Do not leave this section as it is.
+
+## License
+
+[MIT](LICENSE).
