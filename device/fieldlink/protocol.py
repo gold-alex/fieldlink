@@ -40,11 +40,25 @@ KID_RE = re.compile(r"^[a-z0-9]{1,8}\Z")
 SECRET_RE = re.compile(r"^[0-9a-f]{64}\Z")
 
 ENVELOPE_KEYS = frozenset({"v", "device_id", "epoch", "sent_ts", "acks", "readings"})
-READING_KEYS = frozenset({"seq", "ts", "temp_c", "on_mains", "battery_pct", "current_ma", "voltage_mv"})
+READING_KEYS = frozenset(
+    {
+        "seq",
+        "ts",
+        "temp_c",
+        "on_mains",
+        "humidity_pct",
+        "pressure_hpa",
+        "battery_pct",
+        "current_ma",
+        "voltage_mv",
+    }
+)
 
 # name -> (min, max, required)
 NUMERIC_RANGES: dict[str, tuple[float, float, bool]] = {
     "temp_c": (-90, 200, True),
+    "humidity_pct": (0, 100, False),
+    "pressure_hpa": (300, 1100, False),
     "battery_pct": (0, 100, False),
     "current_ma": (-100000, 100000, False),
     "voltage_mv": (0, 1000000, False),
@@ -106,10 +120,13 @@ def round_reading(reading: dict[str, Any]) -> dict[str, Any]:
     out = dict(reading)
     if isinstance(out.get("temp_c"), float):
         out["temp_c"] = round(out["temp_c"], 2)
-    for key in ("battery_pct", "current_ma", "voltage_mv"):
+    for key in ("humidity_pct", "pressure_hpa", "battery_pct", "current_ma", "voltage_mv"):
         value = out.get(key)
         if isinstance(value, float):
-            out[key] = round(value, 1) if key == "battery_pct" else round(value)
+            if key in ("current_ma", "voltage_mv"):
+                out[key] = round(value)
+            else:
+                out[key] = round(value, 1)
     return out
 
 
@@ -137,7 +154,7 @@ def reading_error(r: Any) -> str | None:
         return "seq must be a non-negative integer"
     if not _is_uint(r.get("ts")):
         return "ts must be a non-negative integer (unix ms)"
-    if not isinstance(r.get("on_mains"), bool):
+    if "on_mains" in r and not isinstance(r["on_mains"], bool):
         return "on_mains must be a boolean"
     for name, (lo, hi, required) in NUMERIC_RANGES.items():
         if name not in r:

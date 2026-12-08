@@ -114,7 +114,16 @@ def format_state(res: dict[str, Any]) -> str:
     latest, window, rate, counters = (s.get(k) or {} for k in ("latest", "window", "rate", "counters"))
     reading = ", ".join(
         f"{k}={latest[k]}"
-        for k in ("seq", "temp_c", "on_mains", "battery_pct", "current_ma", "voltage_mv")
+        for k in (
+            "seq",
+            "temp_c",
+            "on_mains",
+            "humidity_pct",
+            "pressure_hpa",
+            "battery_pct",
+            "current_ma",
+            "voltage_mv",
+        )
         if k in latest
     )
     alerts = ", ".join(s.get("alerts_active") or []) or "none"

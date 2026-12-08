@@ -77,6 +77,24 @@ describe("parseEnvelope", () => {
     });
   });
 
+  it("accepts optional humidity_pct, pressure_hpa and omits on_mains", () => {
+    const parsed = parseEnvelope(
+      JSON.stringify({
+        v: 1,
+        device_id: "d1",
+        readings: [{ seq: 0, ts: 1, temp_c: 20.5, humidity_pct: 55.5, pressure_hpa: 1013 }],
+      }),
+    );
+    expect(parsed.ok && parsed.envelope.readings[0]).toEqual({
+      seq: 0,
+      ts: 1,
+      temp_c: 20.5,
+      humidity_pct: 55.5,
+      pressure_hpa: 1013,
+    });
+    expect(parsed.ok && parsed.rejected).toEqual([]);
+  });
+
   it("answers the bare 'hello' POST with a reason, not a crash", () => {
     const parsed = parseEnvelope('{"device_id":"d1","seq":1}');
     expect(parsed).toMatchObject({ ok: false, error: "schema" });

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { CANARY_ID } from "../shared/src/api-handler";
 import { DEFAULT_CONFIG, offlineAfterMs } from "../shared/src/config";
 import { type Diagnosis } from "../shared/src/diagnose";
+import { type Reading } from "../shared/src/protocol";
 import { SIM_CACHE_TTL_S } from "../shared/src/registry";
 import { SIM_ID, T0, makeStack, reading } from "./helpers";
 
@@ -91,6 +92,20 @@ describe("fleet-api", () => {
       expect(res.summary.counters).toMatchObject({ accepted: 2 });
       expect(res.window).toHaveLength(2);
       expect(res.sim).toMatchObject({ status: "enabled", consumed_mb: 3.5, limit_mb: 50, used_pct: 7 });
+    });
+
+    it("carries humidity_pct and pressure_hpa through to the fleet window, present or absent", async () => {
+      const { api, send, secret } = await stackWithDevice();
+      const bme280: Reading = { seq: 0, ts: T0, temp_c: 22.5, humidity_pct: 45.5, pressure_hpa: 1013.2 };
+      await send("d1", secret, [bme280, reading(1, T0 + 10_000)]);
+      const fleet = (await (await api("GET", "/v1/fleet")).json()) as { devices: { window: Json[] }[] };
+      const w = fleet.devices[0]?.window;
+      expect(w).toHaveLength(2);
+      expect(w?.[0]).toMatchObject({ seq: 0, temp_c: 22.5, humidity_pct: 45.5, pressure_hpa: 1013.2 });
+      expect(w?.[0]).not.toHaveProperty("on_mains");
+      expect(w?.[1]).toMatchObject({ seq: 1, on_mains: true });
+      expect(w?.[1]).not.toHaveProperty("humidity_pct");
+      expect(w?.[1]).not.toHaveProperty("pressure_hpa");
     });
   });
 
@@ -305,5 +320,24 @@ describe("fleet-api", () => {
       expect(text).toContain(line);
     }
     expect(text).not.toContain(`device_id="${CANARY_ID}"`);
+  });
+
+  it("emits humidity and pressure gauges only for devices whose latest reading has them", async () => {
+    const { api, send, secret, provision } = await stackWithDevice();
+    const bme280: Reading = { seq: 0, ts: T0, temp_c: 22.61, humidity_pct: 33.1, pressure_hpa: 836.9 };
+    await send("d1", secret, [bme280]);
+    const secret2 = await provision("d2");
+    await send("d2", secret2, [reading(0, T0)]);
+    const text = await (await api("GET", "/metrics")).text();
+    for (const line of [
+      "# TYPE fieldlink_device_humidity_percent gauge",
+      "# TYPE fieldlink_device_pressure_hpa gauge",
+      'fieldlink_device_humidity_percent{device_id="d1"} 33.1',
+      'fieldlink_device_pressure_hpa{device_id="d1"} 836.9',
+    ]) {
+      expect(text).toContain(line);
+    }
+    expect(text).not.toContain('fieldlink_device_humidity_percent{device_id="d2"}');
+    expect(text).not.toContain('fieldlink_device_pressure_hpa{device_id="d2"}');
   });
 });

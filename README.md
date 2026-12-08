@@ -194,7 +194,9 @@ The route check proves only the first hop, which is why the SIM-side check exist
 | `readings[].seq` | yes | Device-side counter, strictly increasing within an `epoch`, persisted across restarts. |
 | `readings[].ts` | yes | Device clock at sampling time, Unix milliseconds. |
 | `readings[].temp_c` | yes | Temperature in °C, −90 to 200. |
-| `readings[].on_mains` | yes | `true` while external power is present. |
+| `readings[].on_mains` | no | `true` while external power is present; omitted by devices with no mains/battery sensor. |
+| `readings[].humidity_pct` | no | Relative humidity in percent, 0 to 100 (BME280 or similar). |
+| `readings[].pressure_hpa` | no | Barometric pressure in hPa, 300 to 1100 (BME280 or similar). |
 | `readings[].battery_pct`, `current_ma`, `voltage_mv` | no | Battery charge, pack current (negative while discharging), pack voltage. |
 | `epoch` | no (0) | Identifies one run of the `seq` counter. A device that loses its counter starts a new, larger epoch. |
 | `sent_ts` | no | Device clock at send time. Lets the backend measure the device's clock error and tell an old reading from a wrong clock. |

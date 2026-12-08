@@ -1,10 +1,11 @@
 """Sensor drivers.
 
-A driver is a class with ``read() -> dict`` returning at least ``temp_c`` and
-``on_mains``, plus any of the optional metrics in the telemetry schema
-(``battery_pct``, ``current_ma``, ``voltage_mv``), and a ``describe()`` string
-for the logs. ``read()`` raises ``SensorError`` when the hardware cannot be
-read; the agent logs it and skips that sample rather than inventing a value.
+A driver is a class with ``read() -> dict`` returning at least ``temp_c``,
+plus any of the optional metrics in the telemetry schema (``on_mains``,
+``humidity_pct``, ``pressure_hpa``, ``battery_pct``, ``current_ma``,
+``voltage_mv``), and a ``describe()`` string for the logs. ``read()`` raises
+``SensorError`` when the hardware cannot be read; the agent logs it and skips
+that sample rather than inventing a value.
 
 Adding a sensor (a DS18B20, a BME280, an INA219 current clamp) means adding a
 module here and a line to ``DRIVERS``. Nothing else in the agent changes.

@@ -184,8 +184,12 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
         var e = win[i];
         var px = win.length === 1 ? (L + W - R) / 2 : L + (W - L - R) * i / (win.length - 1);
         xh.setAttribute('x1', px); xh.setAttribute('x2', px); xh.setAttribute('visibility', 'visible');
-        tip.innerHTML = '<b>' + e.temp_c.toFixed(2) + ' °C</b> · seq ' + e.seq + '<br>' + clock(e.ts) +
-          ' · ' + (e.on_mains ? 'mains' : 'battery') + ' · lag ' + ms(e.lag_ms);
+        var extra = [];
+        if (e.on_mains !== undefined) extra.push(e.on_mains ? 'mains' : 'battery');
+        if (e.humidity_pct !== undefined) extra.push(num(e.humidity_pct, 1) + '% RH');
+        if (e.pressure_hpa !== undefined) extra.push(num(e.pressure_hpa, 1) + ' hPa');
+        tip.innerHTML = '<b>' + e.temp_c.toFixed(2) + ' °C</b> · seq ' + e.seq + '<br>' +
+          [clock(e.ts)].concat(extra, ['lag ' + ms(e.lag_ms)]).join(' · ');
         tip.style.display = 'block';
         var left = px / W * box.width + 12;
         if (left + tip.offsetWidth > box.width) left = px / W * box.width - tip.offsetWidth - 12;
@@ -233,20 +237,40 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       status(v[0], v[1]) + (d.device.enabled ? '' : status('serious', 'disabled in registry')) +
       s.alerts_active.map(function (a) { return status('critical', 'alert: ' + a.replace(/_/g, ' ')); }).join('') +
       '</div>';
-    h += '<div class="tiles">' +
-      tile('Temperature', r ? r.temp_c.toFixed(1) + ' °C' : '–', s.window.count ? num(s.window.temp_min_c, 1) + ' to ' + num(s.window.temp_max_c, 1) + ' in window' : '') +
-      tile('Power', r ? (r.on_mains ? 'Mains' : 'Battery') : '–', r && r.current_ma !== undefined ? num(r.current_ma) + ' mA' : '') +
-      tile('Battery', r && r.battery_pct !== undefined ? num(r.battery_pct) + '%' : '–', r && r.voltage_mv !== undefined ? (r.voltage_mv / 1000).toFixed(2) + ' V' : '') +
+    // Sensor tiles exist only when the latest reading carries the field: a
+    // device without that sensor would otherwise keep a permanent dash.
+    var tiles =
+      tile('Temperature', r ? r.temp_c.toFixed(1) + ' °C' : '–', s.window.count ? num(s.window.temp_min_c, 1) + ' to ' + num(s.window.temp_max_c, 1) + ' in window' : '');
+    if (r && (r.on_mains !== undefined || r.current_ma !== undefined)) {
+      tiles += tile('Power', r.on_mains !== undefined ? (r.on_mains ? 'Mains' : 'Battery') : '–', r.current_ma !== undefined ? num(r.current_ma) + ' mA' : '');
+    }
+    if (r && (r.battery_pct !== undefined || r.voltage_mv !== undefined)) {
+      tiles += tile('Battery', r.battery_pct !== undefined ? num(r.battery_pct) + '%' : '–', r.voltage_mv !== undefined ? (r.voltage_mv / 1000).toFixed(2) + ' V' : '');
+    }
+    if (r && r.humidity_pct !== undefined) tiles += tile('Humidity', num(r.humidity_pct, 1) + '%', '');
+    if (r && r.pressure_hpa !== undefined) tiles += tile('Pressure', num(r.pressure_hpa, 1) + ' hPa', '');
+    h += '<div class="tiles">' + tiles +
       tile('Last seen', age(s.staleness_s) + (s.staleness_s === null ? '' : ' ago'), 'seq ' + s.max_seq) +
       tile('Readings / min', String(s.rate.readings_last_min), 'last full minute · avg ' + num(s.rate.readings_per_min_avg, 1)) +
       tile('Ingest lag p50', ms(s.window.lag_p50_ms), 'p95 ' + ms(s.window.lag_p95_ms) + ' · max ' + ms(s.window.lag_max_ms)) +
       tile('Duplicates', pct(s.duplicate_rate), s.counters.duplicate + ' of ' + (s.counters.accepted + s.counters.duplicate)) +
       tile('Delivered', pct(s.delivery_rate), s.gaps_open + ' gaps · ' + s.counters.lost + ' lost · ' + s.counters.late + ' late') +
       '</div>';
+    // Table columns follow the same rule against the whole window: any reading
+    // carrying the field keeps its column (the rest of its rows show '–').
+    var showPower = d.window.some(function (e) { return e.on_mains !== undefined; });
+    var showHumidity = d.window.some(function (e) { return e.humidity_pct !== undefined; });
+    var showPressure = d.window.some(function (e) { return e.pressure_hpa !== undefined; });
     h += '<div class="cols"><div><h3>Temperature · last ' + d.window.length + ' readings</h3><div class="chart">' + chart(d.window, cfg, id) + '</div>' +
-      '<details data-table="' + esc(id) + '"' + (openTables[id] ? ' open' : '') + '><summary>Readings table</summary><table><thead><tr><th>seq</th><th>time</th><th>°C</th><th>power</th><th>lag</th></tr></thead><tbody>' +
+      '<details data-table="' + esc(id) + '"' + (openTables[id] ? ' open' : '') + '><summary>Readings table</summary><table><thead><tr><th>seq</th><th>time</th><th>°C</th>' +
+      (showPower ? '<th>power</th>' : '') + (showHumidity ? '<th>humidity</th>' : '') + (showPressure ? '<th>pressure</th>' : '') +
+      '<th>lag</th></tr></thead><tbody>' +
       d.window.slice().reverse().map(function (e) {
-        return '<tr><td>' + e.seq + '</td><td>' + clock(e.ts) + '</td><td>' + e.temp_c.toFixed(2) + '</td><td>' + (e.on_mains ? 'mains' : 'battery') + '</td><td>' + ms(e.lag_ms) + '</td></tr>';
+        return '<tr><td>' + e.seq + '</td><td>' + clock(e.ts) + '</td><td>' + e.temp_c.toFixed(2) + '</td>' +
+          (showPower ? '<td>' + (e.on_mains === undefined ? '–' : (e.on_mains ? 'mains' : 'battery')) + '</td>' : '') +
+          (showHumidity ? '<td>' + (e.humidity_pct === undefined ? '–' : num(e.humidity_pct, 1) + '%') + '</td>' : '') +
+          (showPressure ? '<td>' + (e.pressure_hpa === undefined ? '–' : num(e.pressure_hpa, 1) + ' hPa') + '</td>' : '') +
+          '<td>' + ms(e.lag_ms) + '</td></tr>';
       }).join('') + '</tbody></table></details></div>';
     h += '<div>' + simPanel(d) + '<div class="section"><h3>Diagnosis · ' + esc(d.diagnosis.layer === 'none' ? 'no fault' : d.diagnosis.layer + ' layer') + '</h3><div>' + esc(d.diagnosis.summary) + '</div>' +
       '<ul class="plain section">' + d.diagnosis.evidence.map(function (e) {

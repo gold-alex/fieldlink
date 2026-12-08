@@ -7,6 +7,16 @@
       "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 0, "ts": 1765152000000, "temp_c": 21.5, "on_mains": true }] }
     },
     {
+      "name": "BME280 reading without on_mains",
+      "category": "valid",
+      "body": { "v": 1, "device_id": "esp32-bme280", "readings": [{ "seq": 0, "ts": 1765152000000, "temp_c": 21.5, "humidity_pct": 45.5, "pressure_hpa": 1013.2 }] }
+    },
+    {
+      "name": "boundary values for humidity and pressure",
+      "category": "valid",
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 0, "ts": 1765152000000, "temp_c": 20, "humidity_pct": 0, "pressure_hpa": 300 }, { "seq": 1, "ts": 1765152000001, "temp_c": 20, "humidity_pct": 100, "pressure_hpa": 1100 }] }
+    },
+    {
       "name": "all optional fields",
       "category": "valid",
       "body": {
@@ -107,6 +117,41 @@
       "accepted": 0,
       "rejected": 1,
       "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "on_mains": 1 }] }
+    },
+    {
+      "name": "on_mains is null",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "on_mains": null }] }
+    },
+    {
+      "name": "humidity_pct out of range",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "humidity_pct": 100.1 }] }
+    },
+    {
+      "name": "pressure_hpa out of range",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "pressure_hpa": 299.9 }] }
+    },
+    {
+      "name": "humidity_pct as string",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "humidity_pct": "45" }] }
+    },
+    {
+      "name": "on_mains as string",
+      "category": "invalid_reading",
+      "accepted": 0,
+      "rejected": 1,
+      "body": { "v": 1, "device_id": "d1", "readings": [{ "seq": 1, "ts": 1, "temp_c": 20, "on_mains": "true" }] }
     },
     {
       "name": "unknown reading field",

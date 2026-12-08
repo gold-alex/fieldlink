@@ -59,6 +59,8 @@ export function renderMetrics(rows: MetricsRow[], canary: CanaryResult | null): 
   const skew = fam("device_clock_skew_ms", "gauge", "Server receive time minus the device's send timestamp.");
   const alert = fam("device_alert_active", "gauge", "1 while the named alert is raised.");
   const temp = fam("device_temp_celsius", "gauge", "Latest temperature reading.");
+  const humidity = fam("device_humidity_percent", "gauge", "Latest relative humidity reading.");
+  const pressure = fam("device_pressure_hpa", "gauge", "Latest barometric pressure reading.");
   const readings = fam("device_readings_total", "counter", "Readings by outcome.");
   const envelopes = fam("device_envelopes_total", "counter", "Authenticated ingest requests.");
   const verdict = fam("device_verdict", "gauge", "1 for the device's current diagnosis.");
@@ -85,6 +87,8 @@ export function renderMetrics(rows: MetricsRow[], canary: CanaryResult | null): 
       alert.samples.push([{ ...d, alert: name }, a.active ? 1 : 0]);
     }
     if (s.latest) temp.samples.push([d, s.latest.temp_c]);
+    if (s.latest?.humidity_pct !== undefined) humidity.samples.push([d, s.latest.humidity_pct]);
+    if (s.latest?.pressure_hpa !== undefined) pressure.samples.push([d, s.latest.pressure_hpa]);
     const c = s.counters;
     readings.samples.push(
       // Disjoint, so the outcomes can be summed: "late" is taken out of "accepted".
@@ -113,6 +117,7 @@ export function renderMetrics(rows: MetricsRow[], canary: CanaryResult | null): 
 
   return render([
     online, staleness, readingsMin, lag, dupRate, delivery, gaps, skew, alert, temp,
-    readings, envelopes, verdict, simEnabled, simSession, simUsed, simLimit, canaryOk, canaryMs,
+    humidity, pressure, readings, envelopes, verdict, simEnabled, simSession, simUsed, simLimit,
+    canaryOk, canaryMs,
   ]);
 }

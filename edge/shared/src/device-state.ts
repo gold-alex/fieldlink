@@ -302,14 +302,17 @@ function evaluateAlerts(state: DeviceState, cfg: FleetConfig, events: DeviceEven
 
   if (w.length >= cfg.power_lost_consecutive) {
     const tail = w.slice(-cfg.power_lost_consecutive);
-    if (tail.every((e) => !e.on_mains)) {
-      setAlert(state, "power_lost", true, latest, events, {
-        battery_pct: latest.battery_pct ?? null,
-      });
-    } else if (tail.every((e) => e.on_mains)) {
-      setAlert(state, "power_lost", false, latest, events, {
-        battery_pct: latest.battery_pct ?? null,
-      });
+    const allHaveMains = tail.every((e) => e.on_mains !== undefined);
+    if (allHaveMains) {
+      if (tail.every((e) => !e.on_mains)) {
+        setAlert(state, "power_lost", true, latest, events, {
+          battery_pct: latest.battery_pct ?? null,
+        });
+      } else if (tail.every((e) => e.on_mains)) {
+        setAlert(state, "power_lost", false, latest, events, {
+          battery_pct: latest.battery_pct ?? null,
+        });
+      }
     }
   }
 

@@ -290,6 +290,8 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
           ts: e.ts_adj,
           temp_c: e.temp_c,
           on_mains: e.on_mains,
+          humidity_pct: e.humidity_pct,
+          pressure_hpa: e.pressure_hpa,
           lag_ms: e.lag_ms,
         })),
         events: r.snapshot.events.slice(-12),

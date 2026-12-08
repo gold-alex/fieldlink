@@ -399,6 +399,8 @@ class Agent:
             alerts=reply.get("alerts"),
             temp_c=latest.get("temp_c"),
             on_mains=latest.get("on_mains"),
+            humidity_pct=latest.get("humidity_pct"),
+            pressure_hpa=latest.get("pressure_hpa"),
             **wire,
         )
         for seq, reason in dead.items():

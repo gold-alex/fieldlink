@@ -64,6 +64,13 @@ def test_round_reading_trims_float_noise():
     assert out == {"temp_c": 21.34, "battery_pct": 93.4, "current_ma": -791, "on_mains": True}
 
 
+def test_round_reading_rounds_humidity_and_pressure():
+    out = protocol.round_reading(
+        {"temp_c": 20.0, "humidity_pct": 45.5555, "pressure_hpa": 1013.4999, "on_mains": True}
+    )
+    assert out == {"temp_c": 20.0, "humidity_pct": 45.6, "pressure_hpa": 1013.5, "on_mains": True}
+
+
 @pytest.mark.parametrize(
     "reading, fragment",
     [
@@ -71,7 +78,11 @@ def test_round_reading_trims_float_noise():
         ({"seq": 1, "ts": 1.5, "temp_c": 20, "on_mains": True}, "ts"),
         ({"seq": 1, "ts": 1, "temp_c": True, "on_mains": True}, "temp_c"),
         ({"seq": 1, "ts": 1, "temp_c": 20, "on_mains": 1}, "on_mains"),
+        ({"seq": 1, "ts": 1, "temp_c": 20, "on_mains": "true"}, "on_mains"),
+        ({"seq": 1, "ts": 1, "temp_c": 20, "on_mains": None}, "on_mains"),
         ({"seq": 1, "ts": 1, "temp_c": 20, "on_mains": True, "battery_pct": 101}, "battery_pct"),
+        ({"seq": 1, "ts": 1, "temp_c": 20, "humidity_pct": 100.1}, "humidity_pct"),
+        ({"seq": 1, "ts": 1, "temp_c": 20, "pressure_hpa": 299.9}, "pressure_hpa"),
         ("not a dict", "object"),
     ],
 )
@@ -82,3 +93,12 @@ def test_reading_error_names_the_field(reading, fragment):
 def test_whole_number_floats_are_integers_like_in_json():
     # JSON has one number type: 5.0 and 5 are the same value to the backend.
     assert protocol.reading_error({"seq": 5.0, "ts": 1.0, "temp_c": 20, "on_mains": True}) is None
+
+
+def test_reading_without_on_mains_is_valid():
+    assert (
+        protocol.reading_error(
+            {"seq": 0, "ts": 1, "temp_c": 20.5, "humidity_pct": 45.5, "pressure_hpa": 1013}
+        )
+        is None
+    )

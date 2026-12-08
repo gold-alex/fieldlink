@@ -300,6 +300,66 @@ describe("alerts", () => {
     apply(s, [9, 9, 9, 9].map((t, i) => reading(i, T0, { temp_c: t, on_mains: false })), {}, off);
     expect(summarize(s, T0).alerts_active).toEqual([]);
   });
+
+  it("never raises power_lost for a device that never sends on_mains", () => {
+    const s = initialState("d1");
+    // Built by hand, not by reading(): the helper defaults on_mains to true,
+    // which would make this test pass against the old rule without proving anything.
+    const batch: Reading[] = [
+      { seq: 0, ts: T0, temp_c: 5, humidity_pct: 45.5 },
+      { seq: 1, ts: T0, temp_c: 5 },
+      { seq: 2, ts: T0, temp_c: 5, pressure_hpa: 1013.2 },
+    ];
+    expect(batch.every((r) => !("on_mains" in r))).toBe(true);
+    const r = apply(s, batch);
+    expect(s.window).toHaveLength(3);
+    expect(s.window.every((e) => !("on_mains" in e))).toBe(true);
+    expect(s.alerts.power_lost.active).toBe(false);
+    expect(alertEvents(r)).toEqual([]);
+  });
+
+  it("leaves an active power_lost alone while readings without on_mains arrive", () => {
+    const s = initialState("d1");
+    apply(s, [reading(0, T0, { temp_c: 5 })]);
+    const lost = apply(s, [reading(1, T0, { temp_c: 5, on_mains: false })]);
+    expect(alertEvents(lost)).toHaveLength(1);
+    expect(s.alerts.power_lost.active).toBe(true);
+    const batch: Reading[] = [
+      { seq: 2, ts: T0, temp_c: 5 },
+      { seq: 3, ts: T0, temp_c: 5 },
+    ];
+    expect(batch.every((r) => !("on_mains" in r))).toBe(true);
+    const r = apply(s, batch);
+    expect(s.alerts.power_lost.active).toBe(true);
+    expect(alertEvents(r)).toEqual([]);
+  });
+
+  it("ignores a tail that mixes readings with and without on_mains", () => {
+    const wide = { ...cfg, power_lost_consecutive: 2 };
+    const s = initialState("d1");
+    apply(s, [reading(0, T0, { temp_c: 5 }), reading(1, T0, { temp_c: 5 })], {}, wide);
+    const noMains: Reading = { seq: 2, ts: T0, temp_c: 5 };
+    expect(noMains).not.toHaveProperty("on_mains");
+    // Window tail is [mains, absent] then [absent, battery]: neither is a verdict.
+    const mixed = apply(s, [noMains, reading(3, T0, { temp_c: 5, on_mains: false })], {}, wide);
+    expect(s.alerts.power_lost.active).toBe(false);
+    expect(alertEvents(mixed)).toEqual([]);
+    // Once the tail is all battery readings again the rule still fires.
+    const lost = apply(s, [reading(4, T0, { temp_c: 5, on_mains: false })], {}, wide);
+    expect(alertEvents(lost).map((e) => e.type)).toEqual(["alert_raised"]);
+    expect(s.alerts.power_lost.active).toBe(true);
+  });
+
+  it("still raises and clears power_lost for a device that sends on_mains", () => {
+    const s = initialState("d1");
+    apply(s, [reading(0, T0, { temp_c: 5, on_mains: true })]);
+    const lost = apply(s, [reading(1, T0, { temp_c: 5, on_mains: false })]);
+    expect(alertEvents(lost)).toHaveLength(1);
+    expect(alertEvents(lost)[0]).toMatchObject({ type: "alert_raised", detail: { alert: "power_lost" } });
+    const back = apply(s, [reading(2, T0, { temp_c: 5, on_mains: true })]);
+    expect(alertEvents(back)).toHaveLength(1);
+    expect(alertEvents(back)[0]).toMatchObject({ type: "alert_cleared", detail: { alert: "power_lost" } });
+  });
 });
 
 describe("liveness and summary", () => {

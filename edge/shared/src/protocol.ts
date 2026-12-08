@@ -21,7 +21,9 @@ export interface Reading {
   seq: number;
   ts: number;
   temp_c: number;
-  on_mains: boolean;
+  on_mains?: boolean;
+  humidity_pct?: number;
+  pressure_hpa?: number;
   battery_pct?: number;
   current_ma?: number;
   voltage_mv?: number;
@@ -54,6 +56,8 @@ const READING_KEYS = new Set([
   "ts",
   "temp_c",
   "on_mains",
+  "humidity_pct",
+  "pressure_hpa",
   "battery_pct",
   "current_ma",
   "voltage_mv",
@@ -61,6 +65,8 @@ const READING_KEYS = new Set([
 
 const NUMERIC_RANGES: Record<string, { min: number; max: number; required: boolean }> = {
   temp_c: { min: -90, max: 200, required: true },
+  humidity_pct: { min: 0, max: 100, required: false },
+  pressure_hpa: { min: 300, max: 1100, required: false },
   battery_pct: { min: 0, max: 100, required: false },
   current_ma: { min: -100000, max: 100000, required: false },
   voltage_mv: { min: 0, max: 1000000, required: false },
@@ -82,7 +88,7 @@ export function readingError(r: unknown): string | null {
   }
   if (!isUint(r.seq)) return "seq must be a non-negative integer";
   if (!isUint(r.ts)) return "ts must be a non-negative integer (unix ms)";
-  if (typeof r.on_mains !== "boolean") return "on_mains must be a boolean";
+  if (r.on_mains !== undefined && typeof r.on_mains !== "boolean") return "on_mains must be a boolean";
   for (const [name, range] of Object.entries(NUMERIC_RANGES)) {
     const v = r[name];
     if (v === undefined) {

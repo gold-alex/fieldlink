@@ -64,6 +64,18 @@ def test_state_for_a_device_that_never_reported():
     assert "has not received a reading yet" in format_state({"exists": False, "summary": {"device_id": "d1"}})
 
 
+def test_state_latest_reading_names_bme280_fields_only_when_present():
+    summary = {"device_id": "d1", "online": True}
+    bme280 = {"seq": 3, "temp_c": 22.61, "humidity_pct": 33.1, "pressure_hpa": 836.9}
+    out = format_state({"exists": True, "summary": {**summary, "latest": bme280}})
+    assert "humidity_pct=33.1" in out
+    assert "pressure_hpa=836.9" in out
+    without = {"seq": 4, "temp_c": 22.61}
+    out = format_state({"exists": True, "summary": {**summary, "latest": without}})
+    assert "humidity_pct" not in out
+    assert "pressure_hpa" not in out
+
+
 def test_network_summary_merges_start_and_end_and_survives_errors():
     row = {"rat": "LTE", "plmn": "310-260", "apn": "data00.telnyx"}
     meta = {"network_seen_start": [row, row], "network_seen_end": [{**row, "rat": "NR"}]}

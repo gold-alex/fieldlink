@@ -46,7 +46,7 @@
     "reading": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["seq", "ts", "temp_c", "on_mains"],
+      "required": ["seq", "ts", "temp_c"],
       "properties": {
         "seq": {
           "type": "integer",
@@ -68,7 +68,19 @@
         },
         "on_mains": {
           "type": "boolean",
-          "description": "True while external power is present; false while running on battery."
+          "description": "True while external power is present; false while running on battery. Omitted by devices with no mains/battery sensor."
+        },
+        "humidity_pct": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100,
+          "description": "Relative humidity in percent, from a BME280 or similar."
+        },
+        "pressure_hpa": {
+          "type": "number",
+          "minimum": 300,
+          "maximum": 1100,
+          "description": "Barometric pressure in hPa, from a BME280 or similar."
         },
         "battery_pct": {
           "type": "number",

@@ -284,6 +284,44 @@ describe("POST /v1/telemetry", () => {
     expect(s.kv.reads).toBe(after);
   });
 
+  it("accepts a BME280 reading without on_mains end to end", async () => {
+    const s = makeStack();
+    const secret = await s.provision("d1");
+    const res = await s.send("d1", secret, [
+      { seq: 0, ts: T0, temp_c: 22.5, humidity_pct: 45.5, pressure_hpa: 1013.2 } as unknown as import("../shared/src/protocol").Reading,
+    ]);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true, accepted: 1, duplicate: 0 });
+    const snap = await s.ingestDeps.devices.idFromName("d1").snapshot(T0);
+    expect(snap.summary.latest).toMatchObject({ temp_c: 22.5, humidity_pct: 45.5, pressure_hpa: 1013.2 });
+    expect(snap.summary.latest?.on_mains).toBeUndefined();
+  });
+
+  it("rejects out-of-range humidity and pressure per reading with a reason naming the field", async () => {
+    const s = makeStack();
+    const secret = await s.provision("d1");
+    const body = JSON.stringify({
+      v: 1,
+      device_id: "d1",
+      sent_ts: T0,
+      readings: [
+        reading(0, T0, { humidity_pct: 100.1 }),
+        reading(1, T0, { pressure_hpa: 299.9 }),
+      ],
+    });
+    const res = await s.post("d1", secret, body);
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      ok: true,
+      accepted: 0,
+      duplicate: 0,
+      rejected: [
+        { seq: 0, reason: "humidity_pct out of range [0, 100]" },
+        { seq: 1, reason: "pressure_hpa out of range [300, 1100]" },
+      ],
+    });
+  });
+
   it("hands queued commands to the device and accepts its ack", async () => {
     const s = makeStack();
     const secret = await s.provision("d1");
