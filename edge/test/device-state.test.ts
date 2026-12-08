@@ -36,7 +36,6 @@ function apply(
       kid: "k1",
       key_gen: 1,
       sim_card_id: null,
-      via_ip: null,
       ...over,
     },
     config,
@@ -209,7 +208,6 @@ describe("clock skew", () => {
         kid: "k1",
         key_gen: 1,
         sim_card_id: null,
-        via_ip: null,
       },
       cfg,
     );

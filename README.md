@@ -33,7 +33,7 @@ What has been verified, and where:
 | Ingest handles duplicates, out-of-order, bursts and malformed input | 116 backend tests; 12 simulator scenarios (81 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 94 device tests, including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | TODO(author) |
-| Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, `via_ip` in ingest logs, SIM data counter | TODO(author) |
+| Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, SIM data counter and live data session | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
 
 ## Try it in five minutes, with no hardware and no account
@@ -149,13 +149,13 @@ Open the dashboard URL from `.env`, paste the admin token, and the device is the
 
 ### How you know it really went over cellular
 
-Three independent checks, because "it works" does not prove which path it took:
+Two independent checks and one manual condition, because "it works" does not prove which path it took:
 
 1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way.
-2. **On the backend:** each ingest log line carries `via_ip`, the source address the request arrived from. It should belong to the mobile network, not to your home ISP.
+2. **On the phone:** Wi-Fi is off, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
 3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data.
 
-The route check proves only the first hop, which is why the other two exist. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
+The route check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
 
 ## Telemetry schema
 
@@ -266,10 +266,10 @@ Config reaches the actor as an argument of each ingest call, not as actor state,
 **One structured log line per ingest call**, whatever the outcome:
 
 ```json
-{"ts":"2026-12-08T04:26:05.420Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"84691a31fbb0","device_id":"mbp-field-01","status":200,"outcome":"accepted","latency_ms":0,"via_ip":"127.0.0.1","bytes_in":208,"n":1,"seq":2,"epoch":1796703963,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":2,"lag_oldest_ms":2,"skew_ms":1,"alerts":["power_lost"]}
+{"ts":"2026-12-08T04:26:05.420Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"84691a31fbb0","device_id":"mbp-field-01","status":200,"outcome":"accepted","latency_ms":0,"bytes_in":208,"n":1,"seq":2,"epoch":1796703963,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":2,"lag_oldest_ms":2,"skew_ms":1,"alerts":["power_lost"]}
 ```
 
-`outcome` is `accepted`, `duplicate`, `rejected`, `mixed` or `error`. Rejections carry a `reason`; the same `req_id` is returned to the device, so a device-side log line can be matched to its server-side one. (This example is from the local backend, hence `127.0.0.1`.)
+`outcome` is `accepted`, `duplicate`, `rejected`, `mixed` or `error`. Rejections carry a `reason`; the same `req_id` is returned to the device, so a device-side log line can be matched to its server-side one. (This example is from the local backend.)
 
 **Signals beyond logs:**
 
@@ -383,7 +383,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 ## Limits and known gaps
 
-- **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the exact shape of Wireless API responses are only real on Telnyx.
+- **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the behaviour of the shared actor are only real on Telnyx. What has been checked without an account: the manifests and both entry points build with the real `telnyx-edge` bundler (`telnyx-edge dev --generate-only`), the built ingest bundle resolves its bindings through `@telnyx/edge-runtime`, and the SIM fields the code reads match the types in the `telnyx` SDK the binding returns.
 - **A phone is a noisy router.** The iPhone uses the same SIM for its own traffic, which makes SIM-side byte accounting harder than with a dedicated modem. BENCHMARK.md treats this as its main threat to validity.
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
@@ -391,7 +391,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 ## AI tooling
 
-`opencode.json` enables [`@telnyx/opencode`](https://www.npmjs.com/package/@telnyx/opencode), which adds Telnyx Inference as an OpenCode provider (`opencode auth login --provider telnyx --method "API Key"`).
+`opencode.json` and `tui.json` enable [`@telnyx/opencode`](https://www.npmjs.com/package/@telnyx/opencode), which adds Telnyx Inference as an OpenCode provider and sets a Telnyx-hosted model as the default. Log in once with `opencode auth login --provider telnyx --method "API Key"`, then `opencode` in this directory uses it.
 
 > **TODO(author):** say plainly which parts of this project were built with which tools and models, and what that was like. Do not leave this section as it is.
 

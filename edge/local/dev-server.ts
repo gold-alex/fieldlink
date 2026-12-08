@@ -39,9 +39,6 @@ async function toRequest(req: http.IncomingMessage, base: string): Promise<Reque
     if (typeof v === "string") headers.set(k, v);
     else if (Array.isArray(v)) headers.set(k, v.join(", "));
   }
-  if (!headers.has("x-forwarded-for") && req.socket.remoteAddress) {
-    headers.set("x-forwarded-for", req.socket.remoteAddress.replace(/^::ffff:/, ""));
-  }
   const method = req.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
   return new Request(new URL(req.url ?? "/", base), {
@@ -108,7 +105,7 @@ async function main(): Promise<void> {
   // One actor namespace handed to both functions: the local form of a shared actor.
   const devices = actors.namespace();
   const ingestEnv = { DEVICES: devices, FLEET_KV: kv };
-  const apiEnv = { DEVICES: devices, FLEET_KV: kv, TELNYX: telnyx };
+  const apiEnv = { FLEET_DEVICES: devices, FLEET_KV: kv, TELNYX: telnyx };
 
   await serve(INGEST_PORT, (req) => ingest.default.fetch(req, ingestEnv));
   await serve(API_PORT, async (req) => {

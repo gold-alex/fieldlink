@@ -46,18 +46,32 @@ function json(status: number, body: unknown): Response {
 }
 
 export default {
-  async fetch(req: Request, handlerEnv: Env): Promise<Response> {
+  async fetch(req: Request, handlerEnv?: Partial<Env>): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/health" || url.pathname.startsWith("/health/")) {
       return new Response("ok");
     }
 
     try {
-      // The handler argument and the ambient import are the same bindings
-      // object; accept either so a runtime that populates only one still works.
-      const env = { ...(ambientEnv as unknown as Partial<Env>), ...handlerEnv } as Env;
+      // The handler argument and the ambient import carry the same bindings.
+      // Read each one by name from whichever has it: plain property access works
+      // whether the object is a literal or a lazy proxy, where spreading would not.
+      const ambient = ambientEnv as unknown as Partial<Env>;
+      const env: Env = {
+        DEVICES: (handlerEnv?.DEVICES ?? ambient.DEVICES) as Env["DEVICES"],
+        FLEET_KV: (handlerEnv?.FLEET_KV ?? ambient.FLEET_KV) as Env["FLEET_KV"],
+      };
 
       if (url.pathname === "/v1/telemetry") {
+        if (!env.DEVICES || !env.FLEET_KV) {
+          // A manifest without the bindings would otherwise fail as a TypeError
+          // deep in the handler. Say what is wrong, and let devices keep their data.
+          log("error", "bindings_missing", { devices: Boolean(env.DEVICES), fleet_kv: Boolean(env.FLEET_KV) });
+          return new Response(JSON.stringify({ ok: false, error: "bindings_missing" }), {
+            status: 503,
+            headers: { "content-type": "application/json", "retry-after": "60" },
+          });
+        }
         registry ??= new Registry(env.FLEET_KV);
         return await handleIngest(req, {
           devices: env.DEVICES,

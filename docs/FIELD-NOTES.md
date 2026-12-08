@@ -25,11 +25,11 @@ TODO(author): what you did in the portal and on the phone, in order, with how lo
 
 ## Proof the telemetry went over cellular
 
-TODO(author): for one specific reading, show the three things together:
+TODO(author): for one specific run, show these together:
 
 1. the agent's start line with `route=gateway 172.20.10.1` and `require_cellular=True`
-2. the ingest log line for that `seq`, with its `via_ip`, and who that address belongs to
-3. the SIM's data counter before and after, and `live_data_session: connected`
+2. the ingest log line for one `seq` from that run (it proves arrival, not the path: the platform does not expose the caller's address)
+3. the SIM's data counter before and after, and `live_data_session: connected`, from `./fieldlink diagnose <device>`
 
 Also state how other networks were ruled out (phone Wi-Fi off, laptop Ethernet unplugged).
 
@@ -52,14 +52,13 @@ TODO(author): notes for the Telnyx team, in the order you hit them. Docs that we
 
 ## Platform behaviour to confirm
 
-The backend was developed against in-memory stand-ins. These are the places where the real platform could differ from what the code assumes. Tick each off after checking it on the deployed backend, and note what you found.
+The backend was developed against in-memory stand-ins, then checked against the published docs, the `@telnyx/edge-runtime` source and the real CLI bundler. These are the places where the deployed platform could still differ from what the code assumes. Tick each off after checking it on the deployed backend, and note what you found.
 
-- [ ] `telnyx-edge ship` bundles `edge/ingest` and `edge/api` even though they import from `edge/shared/` outside their own directory.
-- [ ] Bindings arrive as the second argument of `fetch(request, env)`: `env.DEVICES`, `env.FLEET_KV`, `env.TELNYX`.
+- [ ] `telnyx-edge ship` accepts both bundles. (The CLI's bundler already handles the imports from `edge/shared/`: `telnyx-edge dev --generate-only` in `edge/ingest` builds it.)
+- [ ] Bindings resolve: `DEVICES` and `FLEET_KV` in `telemetry-ingest`; `FLEET_DEVICES`, `FLEET_KV` and `TELNYX` in `fleet-api`. If one is missing the function answers 503 `bindings_missing` and logs which.
 - [ ] Secrets are visible to the functions as `process.env.DEVICE_MASTER_KEY_K1` and `process.env.FLEET_ADMIN_TOKEN`.
 - [ ] `fleet-api`, which ships no actor class, reaches the same `Device` instances as `telemetry-ingest` (provision through one, read through the other: `./fieldlink sim normal`).
 - [ ] The actor alarm fires close to its deadline with no traffic (`./fieldlink sim watchdog`). Note how late it was.
-- [ ] The source address reaches the function in `x-forwarded-for` or `x-real-ip`, so `via_ip` is populated. If it is under another header, change `clientIp()` in `edge/shared/src/ingest-handler.ts`.
 - [ ] `env.TELNYX.simCards.retrieve(id)` returns the fields `edge/shared/src/sim.ts` reads (`status.value`, `live_data_session`, `current_billing_period_consumed_data`, `data_limit`).
 - [ ] SIM `standby` / `enable` through the binding work, and how long each takes to take effect.
 - [ ] How quickly `current_billing_period_consumed_data` reflects traffic, and at what resolution.

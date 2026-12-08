@@ -22,9 +22,9 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 **Do:** point at T1.
 
-**Expect:** a `sent` line every 5 s with `status=200`, the temperature, `wire_up` / `wire_down` byte counts, and `route=gateway 172.20.10.1` in the start line. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"`, `latency_ms` and `via_ip`.
+**Expect:** a `sent` line every 5 s with `status=200`, the temperature, `wire_up` / `wire_down` byte counts, and `route=gateway 172.20.10.1` in the start line. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"` and `latency_ms`.
 
-**Say:** the sensor is this laptop's battery controller. `via_ip` is the address the request came from: a mobile network address, not this building's. The agent refuses to send unless its default route is the phone.
+**Say:** the sensor is this laptop's battery controller. The agent refuses to send unless its default route is the phone, and the phone's Wi-Fi is off. The proof from the other end is the SIM's own data counter, which comes up in step 4.
 
 ## 2. State change: pull the charger (1 min)
 

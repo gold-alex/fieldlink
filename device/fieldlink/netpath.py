@@ -19,8 +19,8 @@ fingerprint. For another router, pass its LAN address with
 This is a local check of the first hop only. It proves the laptop is sending
 through the phone; it cannot prove the phone is on cellular rather than its own
 Wi-Fi. The two things that do prove it are on the phone (Wi-Fi off in Settings)
-and in the cloud (the source IP the ingest function logs as ``via_ip``, and the
-SIM's data counter moving). The README's connectivity section walks through both.
+and on the SIM (its data counter moving and a live data session, both read
+from the Telnyx Wireless API). The README's connectivity section walks through both.
 """
 
 from __future__ import annotations

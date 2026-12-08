@@ -20,3 +20,7 @@ edge/**/.telnyx/
 .DS_Store
 .idea/
 .vscode/
+
+# telnyx-edge dev / types output
+.telnyx/
+telnyx-env.d.ts

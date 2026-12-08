@@ -34,7 +34,6 @@ describe("POST /v1/telemetry", () => {
       duplicate: 0,
       rejected: 0,
       lag_ms: 180,
-      via_ip: "198.51.100.7",
       kid: "k1",
     });
     expect(typeof line?.latency_ms).toBe("number");

@@ -255,7 +255,7 @@ export const DASHBOARD_HTML = String.raw`<!doctype html>
       }).join('') + '</ul></div>' +
       '<div class="section"><h3>Recent events</h3><ul class="plain">' +
       (d.events.length ? d.events.slice().reverse().map(eventLine).join('') : '<li class="muted">None yet.</li>') + '</ul></div>' +
-      '<div class="section muted mono">via ' + esc(s.via_ip || '–') + ' · key ' + esc(s.kid || '–') + '/gen ' + esc(s.key_gen === null ? '–' : s.key_gen) +
+      '<div class="section muted mono">key ' + esc(s.kid || '–') + '/gen ' + esc(s.key_gen === null ? '–' : s.key_gen) +
       ' · seq epoch ' + esc(s.epoch) +
       (s.clock.skew_ms === null ? '' : ' · clock skew ' + ms(Math.abs(s.clock.skew_ms)) + (s.clock.suspect ? ' (corrected)' : '')) + '</div></div></div></section>';
     return h;

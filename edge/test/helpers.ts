@@ -95,7 +95,6 @@ export function makeStack() {
         method: opts.method ?? "POST",
         headers: {
           "content-type": "application/json",
-          "x-forwarded-for": "198.51.100.7",
           ...(authorization ? { authorization } : {}),
           ...opts.headers,
         },

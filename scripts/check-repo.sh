@@ -25,7 +25,7 @@ if [[ -n "$scan" ]]; then
 fi
 
 # 3. Deliverables exist.
-for f in README.md BENCHMARK.md LICENSE .env.example opencode.json docs/DEMO.md schema/telemetry.v1.schema.json \
+for f in README.md BENCHMARK.md LICENSE .env.example opencode.json tui.json docs/DEMO.md schema/telemetry.v1.schema.json \
          edge/package-lock.json edge/ingest/telnyx.toml edge/api/telnyx.toml bench/plan.json; do
   [[ -f "$f" ]] || bad "missing $f"
 done

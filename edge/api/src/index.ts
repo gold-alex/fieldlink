@@ -1,7 +1,7 @@
 /**
  * fleet-api — query, admin and observability function.
  *
- * Declares the Device actor type under its own binding (DEVICES) and ships no
+ * Declares the Device actor type under its own binding name (FLEET_DEVICES, as the shared-actor docs prescribe) and ships no
  * class, which makes it a reference binding: calls land on the instances that
  * telemetry-ingest owns. Importing ../../ingest/src/device-actor from here
  * would bundle a second copy of the class and break that — import the
@@ -28,8 +28,8 @@ interface TelnyxClient {
 }
 
 interface Env {
-  /** [[actors]] binding = "DEVICES", type = "Device" (reference: no class shipped) */
-  DEVICES: DeviceNamespaceLike;
+  /** [[actors]] binding = "FLEET_DEVICES", type = "Device" (reference: no class shipped) */
+  FLEET_DEVICES: DeviceNamespaceLike;
   /** [storage.kv.FLEET_KV] */
   FLEET_KV: KvNamespace;
   /** [telnyx] binding = "TELNYX" */
@@ -56,16 +56,29 @@ function simApiFrom(client: TelnyxClient | undefined): SimApi | null {
 }
 
 export default {
-  async fetch(req: Request, handlerEnv: Env): Promise<Response> {
+  async fetch(req: Request, handlerEnv?: Partial<Env>): Promise<Response> {
     const url = new URL(req.url);
     if (url.pathname === "/health" || url.pathname.startsWith("/health/")) {
       return new Response("ok");
     }
     try {
-      const env = { ...(ambientEnv as unknown as Partial<Env>), ...handlerEnv } as Env;
+      // Read each binding by name from whichever object has it (see telemetry-ingest).
+      const ambient = ambientEnv as unknown as Partial<Env>;
+      const env: Env = {
+        FLEET_DEVICES: (handlerEnv?.FLEET_DEVICES ?? ambient.FLEET_DEVICES) as Env["FLEET_DEVICES"],
+        FLEET_KV: (handlerEnv?.FLEET_KV ?? ambient.FLEET_KV) as Env["FLEET_KV"],
+        TELNYX: handlerEnv?.TELNYX ?? ambient.TELNYX,
+      };
+      if (!env.FLEET_DEVICES || !env.FLEET_KV) {
+        log("error", "bindings_missing", { devices: Boolean(env.FLEET_DEVICES), fleet_kv: Boolean(env.FLEET_KV) });
+        return new Response(JSON.stringify({ ok: false, error: "bindings_missing" }), {
+          status: 503,
+          headers: { "content-type": "application/json" },
+        });
+      }
       registry ??= new Registry(env.FLEET_KV);
       return await handleApi(req, {
-        devices: env.DEVICES,
+        devices: env.FLEET_DEVICES,
         registry,
         simApi: simApiFrom(env.TELNYX),
         masterKey,

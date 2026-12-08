@@ -101,8 +101,6 @@ export interface DeviceState {
   /** Key id and generation of the last request that authenticated. */
   kid: string | null;
   key_gen: number | null;
-  /** Source address of the last request, as seen by the ingest function. */
-  via_ip: string | null;
 }
 
 export interface DeviceEvent {
@@ -132,7 +130,6 @@ export interface EnvelopeInput {
   kid: string;
   key_gen: number;
   sim_card_id: string | null;
-  via_ip: string | null;
 }
 
 export interface ReadingResult {
@@ -181,7 +178,6 @@ export function initialState(deviceId: string): DeviceState {
     rate: [],
     kid: null,
     key_gen: null,
-    via_ip: null,
   };
 }
 
@@ -347,7 +343,6 @@ export function applyEnvelope(
   state.last_seen_ms = recv;
   state.kid = input.kid;
   state.key_gen = input.key_gen;
-  state.via_ip = input.via_ip;
   state.sim_card_id = input.sim_card_id;
 
   // --- sequence epoch -------------------------------------------------------
@@ -517,7 +512,6 @@ export interface DeviceSummary {
   counters: Counters;
   kid: string | null;
   key_gen: number | null;
-  via_ip: string | null;
 }
 
 export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
@@ -577,6 +571,5 @@ export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
     counters: c,
     kid: state.kid,
     key_gen: state.key_gen,
-    via_ip: state.via_ip,
   };
 }

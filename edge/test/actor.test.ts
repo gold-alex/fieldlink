@@ -19,7 +19,6 @@ function call(readings: Reading[], recv: number, over: Partial<IngestCall> = {})
       kid: "k1",
       key_gen: 1,
       sim_card_id: "sim-1",
-      via_ip: "198.51.100.7",
     },
     acks: [],
     config: cfg,

@@ -39,11 +39,11 @@ function json(status: number, body: unknown, extraHeaders: Record<string, string
   });
 }
 
-function clientIp(req: Request): string | null {
-  const fwd = req.headers.get("x-forwarded-for");
-  if (fwd) return fwd.split(",")[0]?.trim() || null;
-  return req.headers.get("x-real-ip");
-}
+// The caller's address is deliberately not logged or stored. Edge Compute does
+// not propagate it: x-forwarded-for and x-real-ip carry platform-internal
+// addresses, so recording them would look like evidence of the network path
+// and be nothing of the kind. Which network a reading used is established
+// from the SIM side instead (see diagnose.ts).
 
 function requestId(req: Request): string {
   const given = req.headers.get("x-request-id");
@@ -54,7 +54,6 @@ function requestId(req: Request): string {
 export async function handleIngest(req: Request, deps: IngestDeps): Promise<Response> {
   const recvMs = deps.now();
   const reqId = requestId(req);
-  const viaIp = clientIp(req);
   let deviceId: string | null = null;
 
   /** Log the outcome of this call and build the response. Every exit goes through here. */
@@ -71,7 +70,6 @@ export async function handleIngest(req: Request, deps: IngestDeps): Promise<Resp
       status,
       outcome,
       latency_ms: deps.now() - recvMs,
-      via_ip: viaIp,
       ...fields,
     });
     return json(status, status === 200 ? body : { ...body, req_id: reqId }, headers);
@@ -195,7 +193,6 @@ export async function handleIngest(req: Request, deps: IngestDeps): Promise<Resp
         kid: auth.kid,
         key_gen: record.key_gen,
         sim_card_id: record.sim_card_id,
-        via_ip: viaIp,
       },
       acks: envelope.acks ?? [],
       config,

@@ -12,7 +12,7 @@ compatibility_date = "2026-05-01"
 # Same `type` as telemetry-ingest declares, and no class in this bundle:
 # that is what makes this a reference to the actor telemetry-ingest owns.
 [[actors]]
-binding = "DEVICES"
+binding = "FLEET_DEVICES"
 type    = "Device"
 
 [storage.kv.FLEET_KV]
