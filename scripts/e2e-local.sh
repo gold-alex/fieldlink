@@ -50,7 +50,7 @@ fi
 set -a; . "$WORK/device.env"; set +a
 "$ROOT/fieldlink" run --interval 1 --count 5 --state "$WORK/agent.db" --log json > "$WORK/agent.log"
 grep -c '"evt":"sent"' "$WORK/agent.log" | grep -qx 5 || { cat "$WORK/agent.log"; echo "agent did not deliver 5 readings"; exit 1; }
-"$ROOT/fieldlink" diagnose e2e-agent | head -n 2
+"$ROOT/fieldlink" diagnose e2e-agent | sed -n '1,2p'
 echo "    agent delivered 5 of 5 readings"
 
 step "Benchmark harness on loopback (numbers discarded)"
@@ -61,6 +61,7 @@ grep -q "NOT-CELLULAR" "$WORK/report.md" || { echo "report did not label the run
 echo "    harness wrote raw data and a labelled report"
 
 step "Backend log lines are structured"
-grep '"evt":"ingest"' "$WORK/server.log" | head -n 1 | python3 -c 'import json,sys; d=json.loads(sys.stdin.readline()); assert {"device_id","status","outcome","latency_ms"} <= d.keys(), d; print("    " + json.dumps({k: d[k] for k in ("device_id","seq","status","outcome","latency_ms")}))'
+# (grep -m 1, not `grep | head`: under pipefail a closed pipe would fail the script.)
+grep -m 1 '"evt":"ingest"' "$WORK/server.log" | python3 -c 'import json,sys; d=json.loads(sys.stdin.readline()); assert {"device_id","status","outcome","latency_ms"} <= d.keys(), d; print("    " + json.dumps({k: d[k] for k in ("device_id","seq","status","outcome","latency_ms")}))'
 
 printf '\n\033[1mend-to-end checks passed\033[0m\n'

@@ -39,7 +39,8 @@ note() { printf '    %s\n' "$*"; }
 die()  { printf '\nbootstrap: %s\n' "$*" >&2; exit 1; }
 
 toml_value() { # toml_value <file> <key>  -> the quoted value of the first `key = "..."` line
-  sed -nE "s/^[[:space:]]*$2[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/\1/p" "$1" | head -n 1
+  # First match only, without `| head` (a closed pipe would trip pipefail).
+  sed -nE "/^[[:space:]]*$2[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/{s//\1/p;q;}" "$1"
 }
 toml_set() { # toml_set <file> <placeholder> <value>
   local tmp; tmp="$(mktemp)"
@@ -52,14 +53,14 @@ env_set() { # env_set KEY value  -> create or replace KEY in .env
   printf '%s=%s\n' "$1" "$2" >> "$tmp"
   cat "$tmp" > "$ENV_FILE"; rm -f "$tmp"
 }
-env_get() { [[ -f "$ENV_FILE" ]] && sed -nE "s/^$1=(.*)$/\1/p" "$ENV_FILE" | head -n 1 || true; }
+env_get() { [[ -f "$ENV_FILE" ]] && sed -nE "/^$1=(.*)$/{s//\1/p;q;}" "$ENV_FILE" || true; }
 
 # --- 1. prerequisites --------------------------------------------------------
 say "Checking prerequisites"
 command -v telnyx-edge >/dev/null || die "telnyx-edge is not installed. See https://developers.telnyx.com/docs/edge-compute"
 command -v node >/dev/null || die "node is not installed (needed to bundle the functions)"
 command -v openssl >/dev/null || die "openssl is not installed (needed to generate secrets)"
-note "$(telnyx-edge --version 2>&1 | head -n 1)"
+note "$(telnyx-edge --version 2>&1 | sed -n '1p')"
 if telnyx-edge auth status 2>&1 | grep -qi "not authenticated"; then
   die "not authenticated. Run: telnyx-edge auth login   (or: telnyx-edge auth api-key set <key>)"
 fi
@@ -76,7 +77,7 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
       # Most likely it exists from an earlier run: look it up.
       out="$(telnyx-edge storage kv list 2>&1 | grep -i 'fieldlink' || true)"
     }
-    KV_ID="$(grep -Eo "$UUID_RE" <<<"$out" | head -n 1 || true)"
+    KV_ID="$(grep -Eo -m 1 "$UUID_RE" <<<"$out" | sed -n '1p' || true)"
     [[ -n "$KV_ID" ]] || die "could not read the namespace id. Run 'telnyx-edge storage kv list' and re-run with KV_NAMESPACE_ID=<id>"
     note "created or found namespace 'fieldlink'"
   fi
