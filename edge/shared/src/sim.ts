@@ -36,6 +36,28 @@ export interface SimApi {
   enable(simCardId: string): Promise<unknown>;
   disable(simCardId: string): Promise<unknown>;
   setStandby(simCardId: string): Promise<unknown>;
+  /** GET /v2/sim_cards/{id}/wireless_connectivity_logs, newest first. Optional: older clients lack it. */
+  listConnectivityLogs?(simCardId: string, limit: number): Promise<unknown>;
+}
+
+/**
+ * One entry of the SIM's connectivity log: what the mobile network saw. This
+ * is the only place the radio technology, the serving network and the APN can
+ * be read without touching the modem, which matters when the modem is a phone.
+ * IMSI and IMEI are in the API response and deliberately not copied here.
+ */
+export interface SimSession {
+  at: string | null;
+  last_seen: string | null;
+  type: string | null;
+  state: string | null;
+  rat: string | null;
+  plmn: string | null;
+  apn: string | null;
+  ipv4: string | null;
+  cell_id: string | null;
+  start_time: string | null;
+  stop_time: string | null;
 }
 
 type Obj = Record<string, unknown>;
@@ -96,6 +118,31 @@ export function toSimSnapshot(rawSim: unknown, rawGroup: unknown, nowMs: number)
     sim_card_group_id: str(sim.sim_card_group_id),
     fetched_ms: nowMs,
   };
+}
+
+/** Accepts a bare array, the API envelope ({data: [...]}) or an SDK page object. */
+export function toSimSessions(raw: unknown): SimSession[] {
+  const rows = Array.isArray(raw) ? raw : isObj(raw) && Array.isArray(raw.data) ? raw.data : [];
+  const out: SimSession[] = [];
+  for (const row of rows) {
+    if (!isObj(row)) continue;
+    const mcc = str(row.mobile_country_code);
+    const mnc = str(row.mobile_network_code);
+    out.push({
+      at: str(row.created_at),
+      last_seen: str(row.last_seen),
+      type: str(row.log_type),
+      state: str(row.state),
+      rat: str(row.radio_access_technology),
+      plmn: mcc && mnc ? `${mcc}-${mnc}` : null,
+      apn: str(row.apn),
+      ipv4: str(row.ipv4),
+      cell_id: str(row.cell_id),
+      start_time: str(row.start_time),
+      stop_time: str(row.stop_time),
+    });
+  }
+  return out;
 }
 
 export async function fetchSimSnapshot(

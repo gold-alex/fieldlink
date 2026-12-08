@@ -288,4 +288,25 @@ export class FakeSimApi implements SimApi {
     this.need(id).status = "standby";
     return { data: { status: { value: "in-progress" } } };
   }
+
+  /** Shaped like GET /v2/sim_cards/{id}/wireless_connectivity_logs: newest first, identifiers included. */
+  async listConnectivityLogs(id: string, limit: number): Promise<unknown> {
+    const sim = this.need(id);
+    const base = {
+      record_type: "wireless_connectivity_log",
+      sim_card_id: sim.id,
+      imsi: "310260000000001",
+      imei: "350000000000001",
+      mobile_country_code: "310",
+      mobile_network_code: "260",
+      radio_access_technology: "LTE",
+      apn: "data00.telnyx",
+      cell_id: "310-260-12345-678",
+    };
+    const data = [
+      { ...base, id: 2, log_type: "data", state: sim.live_data_session === "connected" ? "start" : "stop", ipv4: "100.64.0.7", created_at: "2026-01-01T00:00:05Z", last_seen: "2026-01-01T00:10:00Z", start_time: "2026-01-01T00:00:05Z" },
+      { ...base, id: 1, log_type: "registration", state: "location_update", created_at: "2026-01-01T00:00:00Z", last_seen: "2026-01-01T00:00:00Z" },
+    ];
+    return { data: data.slice(0, limit), meta: { total_results: data.length } };
+  }
 }

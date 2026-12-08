@@ -35,7 +35,7 @@ import { type Logger } from "./log";
 import { renderMetrics } from "./metrics";
 import { DEVICE_ID_RE } from "./protocol";
 import { type DeviceRecord, type Registry } from "./registry";
-import { type SimApi, type SimSnapshot, fetchSimSnapshot } from "./sim";
+import { type SimApi, type SimSnapshot, fetchSimSnapshot, toSimSessions } from "./sim";
 
 /** Synthetic device the canary reports as. Excluded from fleet views and metrics. */
 export const CANARY_ID = "canary";
@@ -443,6 +443,25 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
     if (argError) return json(400, errorBody("invalid_command_args", argError));
     const command = await stub.enqueueCommand(name, args as Record<string, string | number | boolean>, deps.now());
     return json(202, { ok: true, command, note: "Delivered in the device's next ingest response." });
+  }
+
+  if (sub === "sim/sessions" && method === "GET") {
+    // What the mobile network recorded for this SIM: registrations and data
+    // sessions, with radio technology, serving network and APN. The device
+    // cannot fake any of it, which makes it the evidence for "this traffic
+    // really used the SIM" and for "which network was it on".
+    if (!record.sim_card_id) return json(409, errorBody("no_sim", "device has no sim_card_id"));
+    if (!deps.simApi?.listConnectivityLogs) return json(503, errorBody("telnyx_binding_not_configured"));
+    const wanted = Number.parseInt(url.searchParams.get("limit") ?? "20", 10);
+    const limit = Number.isFinite(wanted) ? Math.min(Math.max(wanted, 1), 100) : 20;
+    try {
+      const sessions = toSimSessions(await deps.simApi.listConnectivityLogs(record.sim_card_id, limit));
+      return json(200, { ok: true, device_id: deviceId, sim_card_id: record.sim_card_id, at_ms: deps.now(), sessions });
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      deps.log("error", "sim_sessions_failed", { device_id: deviceId, error: message });
+      return json(502, errorBody("wireless_api_error", message));
+    }
   }
 
   const simAction = /^sim\/(enable|disable|standby)$/.exec(sub)?.[1];

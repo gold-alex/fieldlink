@@ -43,7 +43,8 @@ The ratio between the two is itself a result: it is the factor by which "bytes m
 Everything needed is in this repository. With the backend deployed and `.env` filled in (see the README):
 
 ```bash
-# 0. Laptop on the phone's hotspot, every other network off. The harness refuses to start otherwise.
+# 0. Laptop tethered to the phone, every other network off. The harness refuses to start otherwise.
+#    Phone: Telnyx line selected for data, Allow Cellular Data Switching off, Low Data Mode on, Wi-Fi off.
 ./fieldlink doctor --require-cellular
 
 # 1. Control: send nothing for ten minutes and see what the SIM bills anyway.
@@ -76,7 +77,7 @@ The plan is [`bench/plan.json`](bench/plan.json):
 
 Requests start one second apart. Benchmark traffic is sent as its own device (`bench-01`) in a fresh sequence epoch, so it is accepted like normal telemetry and never collides with a real device's `seq` numbers. Payload values come from the machine's real sensor.
 
-The things the harness cannot observe are recorded by the operator with `--note` and stored in `meta.json`: carrier, radio access technology and signal strength. On an iPhone these come from Field Test Mode (dial `*3001#12345#*`).
+The environment is recorded twice. The harness asks Telnyx for the SIM's connectivity log at the start and end of each run and stores the radio access technology, serving network (MCC-MNC) and APN in `meta.json` as `network_seen_start` / `network_seen_end`; that is the network's own record and needs no typing. What only the phone can show is recorded by the operator with `--note`: signal strength and band, from Field Test Mode on an iPhone (dial `*3001#12345#*`). The report labels the two sources separately.
 
 ### Raw data
 
@@ -84,7 +85,7 @@ Each run writes a folder under [`bench/results/`](bench/results/), committed as 
 
 | File | Contents |
 |---|---|
-| `meta.json` | Start and end time, host OS, Python and OpenSSL versions, the plan, the default route at start and end, operator notes |
+| `meta.json` | Start and end time, host OS, Python and OpenSSL versions, the plan, the default route at start and end, the SIM's connectivity log at start and end, operator notes |
 | `requests.jsonl` | One line per request: cell, timestamp, status, bytes up and down, body size, DNS / connect / TLS / first-byte / total times, whether a connection was opened or a TLS session resumed. Never filtered or aggregated |
 | `sim.jsonl` | Every reading of the SIM's data counter, labelled and timestamped |
 | `summary.json`, `summary.md` | Written by `bench report`. Derived; regenerate them from the files above at any time |
@@ -101,10 +102,10 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 |---|---|
 | Date and local time | TODO(author) |
 | Location (indoor / outdoor, city) | TODO(author) |
-| Carrier the SIM attached to (PLMN) | TODO(author) |
-| Radio access technology | TODO(author) |
+| Carrier the SIM attached to (PLMN) | TODO(author): from `network_seen_*` in `meta.json` |
+| Radio access technology | TODO(author): from `network_seen_*` in `meta.json`; band from Field Test Mode |
 | Signal (RSRP / RSRQ / SINR from Field Test Mode) | TODO(author) |
-| Router | TODO(author): iPhone model, iOS version, hotspot over Wi-Fi or USB |
+| Router and its firmware | TODO(author): iPhone model, iOS version, modem firmware version, hotspot over USB or Wi-Fi |
 | Device | TODO(author): Mac model, macOS version, Python and OpenSSL versions (in `meta.json`) |
 | Ingest endpoint | TODO(author) |
 
@@ -136,7 +137,7 @@ TODO(author): the projection table from `bench report`, with the rate you used a
 
 These hold whatever the numbers turn out to be.
 
-1. **The phone shares the SIM.** An iPhone used as a router sends its own traffic over the same SIM: push notifications, iCloud, system services. The SIM-side counter cannot tell that apart from telemetry. Mitigations: the idle control run measures the background rate and it is subtracted with its uncertainty stated; before running, the phone has Low Data Mode on for the Telnyx line and Background App Refresh off. A dedicated modem would remove this problem; a phone cannot.
+1. **The phone shares the SIM.** An iPhone used as a router sends its own traffic over the same SIM: push notifications, iCloud, system services. The SIM-side counter cannot tell that apart from telemetry. Mitigations: the idle control run measures the background rate and it is subtracted with its uncertainty stated; before running, the phone has Low Data Mode on for the Telnyx line, Background App Refresh off, and Allow Cellular Data Switching off (with it on, the phone can move data to its other line and the SIM counter would under-report). A dedicated modem would remove this problem; a phone cannot.
 2. **The laptop is chatty too.** macOS talks to the network on its own. The hotspot is joined with Low Data Mode on, other apps are closed, and the idle control captures what remains. Device-side per-request numbers are unaffected, because they are counted on the benchmark's own sockets.
 3. **The SIM counter is coarse and delayed.** Its resolution and update latency are properties of the platform that this benchmark discovers rather than assumes; `sim.jsonl` shows both. If a single cell does not move the counter measurably, only the whole-run ratio is reported and per-cell SIM deltas are omitted. The authoritative per-session record is a Wireless Detail Record report, which the harness does not automate.
 4. **One place, one time, one carrier, one device.** Latency percentiles describe this radio link during this run. They are not a statement about Telnyx's network in general, and repeating the run elsewhere would give different tails. The byte counts should transfer; the latencies will not.

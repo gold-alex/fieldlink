@@ -30,8 +30,8 @@ What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 116 backend tests; 12 simulator scenarios (81 assertions) against the two function entry points | passing locally and in CI |
-| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 94 device tests, including TLS on loopback | passing locally and in CI |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 118 backend tests; 12 simulator scenarios (81 assertions) against the two function entry points | passing locally and in CI |
+| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 99 device tests, including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | TODO(author) |
 | Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, SIM data counter and live data session | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
@@ -82,29 +82,38 @@ Both commands work unchanged against a deployed backend: point the three variabl
 
 ## Zero to a first real reading over cellular, in about 15 minutes
 
-### What you need
+### Hardware and what you need
 
-| | |
-|---|---|
-| A Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI |
-| A Telnyx eSIM | Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit (I used TODO(author) MB) so a mistake cannot run up a bill |
-| A cellular router | An unlocked eSIM-capable iPhone with Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM works the same way |
-| A device with a sensor | A Mac laptop (its battery controller is the sensor: pack temperature, current, voltage, charge, charger contact) or a Linux board such as a Raspberry Pi |
-| Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ |
+| | | As run |
+|---|---|---|
+| Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI | |
+| SIM | A Telnyx eSIM: Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit so a mistake cannot run up a bill | TODO(author): data limit in MB |
+| Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (`--cellular-gateway <its LAN address>`) | TODO(author): iPhone model, iOS version, modem firmware (Settings → General → About) |
+| Device and sensor | A Mac laptop. Its battery controller is the sensor: pack temperature, current draw, voltage, charge and charger contact, read with `ioreg`. A Linux board such as a Raspberry Pi works with the `linux_sysfs` driver | TODO(author): Mac model, macOS version |
+| Link between them | USB cable (recommended: both radios' Wi-Fi can then be off) or the hotspot's Wi-Fi | TODO(author) |
+| Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ | |
+
+**About using a phone as the router.** The brief asks for a dev board with a modem or a cellular router with a sensor behind it, and lists a phone as a fallback. I asked, and was approved to use an iPhone as the router. The shape is the one the brief wants (a sensor device behind a cellular gateway, with device code that knows nothing about the modem), but a phone hides things a real modem would show: there are no AT commands, the radio technology cannot be chosen (an iPhone does not do LTE-M or NB-IoT, so there is no PSM or eDRX to measure), signal strength can only be read off Field Test Mode by eye, and the router sends traffic of its own over the same SIM. Where the modem cannot be asked, this kit asks the network: `./fieldlink sim-sessions <device>` prints the radio technology, serving network and APN that Telnyx recorded for the SIM.
 
 ### 1. Put the eSIM on the phone (about 5 minutes)
 
-1. iPhone: Settings → Cellular → Add eSIM → Use QR Code, and scan the activation code from the Telnyx portal. The code is single-use.
+1. iPhone: Settings → Cellular → Add eSIM → Use QR Code, and scan the activation code from the Telnyx portal. The code is single-use, so install it on the phone you will demo with.
 2. Settings → Cellular → select the Telnyx line → turn **Data Roaming on**. A Telnyx SIM attaches to partner networks, so with roaming off it registers and then passes no data.
-3. Same screen → Cellular Data Network → set the APN to `data00.telnyx` in both the **Cellular Data** and the **Personal Hotspot** sections, and leave the other fields empty.
-4. Settings → Cellular → Cellular Data → choose the Telnyx line.
-5. Turn **Wi-Fi off on the phone**, so the phone itself has no other way out.
-6. Settings → Personal Hotspot → Allow Others to Join.
-7. On the laptop, join the hotspot and disconnect every other network (unplug Ethernet).
+3. Same screen → Cellular Data Network → set the APN to `data00.telnyx` under **Cellular Data** and leave the other fields empty. Set the same APN under **Personal Hotspot** on that screen: iOS does not offer Personal Hotspot on a line that has no hotspot APN. If there is still no data, restart the phone; Telnyx's own APN guide says some devices need it.
+4. Settings → Cellular → Cellular Data → choose the Telnyx line, and turn **Allow Cellular Data Switching off**. With it on, the phone quietly uses your everyday line whenever the Telnyx line has no data, and the telemetry leaves over the wrong SIM without anything on the laptop changing.
+5. On the Telnyx line, set Data Mode to **Low Data Mode**. The phone sends its own traffic over the same SIM, and this keeps it small.
+6. Turn **Wi-Fi off on the phone**. (Personal Hotspot only ever shares the cellular connection, never the phone's Wi-Fi, so this is for the record and for the brief, which asks for Wi-Fi off.)
+7. Settings → Personal Hotspot → Allow Others to Join. If iOS offers to turn Wi-Fi back on, decline: USB is enough.
+8. Connect the phone to the laptop with a cable and tap Trust. An "iPhone USB" service appears in System Settings → Network. Turn the laptop's **Wi-Fi off** and unplug Ethernet, so the phone is its only network. (Joining the hotspot over Wi-Fi works too; the phone's Wi-Fi then has to be on to host it.)
 
-> **TODO(author):** note here anything that differed on your iPhone model and iOS version, and move the full account to [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
+> **TODO(author):** note here anything that differed on your iPhone model and iOS version (step 3 in particular: I have not seen Telnyx document the Personal Hotspot APN), and move the full account to [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
 
-Note the SIM's id (a UUID, shown in the portal and returned by `GET /v2/sim_cards`). It is what ties the device to its SIM in the registry.
+Note the SIM's id (a UUID, shown in the portal and returned by `GET /v2/sim_cards`). It is what ties the device to its SIM in the registry. Check that the SIM is enabled and readable before going further:
+
+```bash
+curl -s https://api.telnyx.com/v2/sim_cards/$SIM_CARD_ID -H "Authorization: Bearer $TELNYX_API_KEY" \
+  | jq '.data | {status, live_data_session, current_billing_period_consumed_data, data_limit}'
+```
 
 ### 2. Deploy the backend (about 5 minutes)
 
@@ -153,7 +162,7 @@ Two independent checks and one manual condition, because "it works" does not pro
 
 1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way.
 2. **On the phone:** Wi-Fi is off, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
-3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data.
+3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
 The route check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
 
@@ -214,6 +223,16 @@ device_secret = HMAC_SHA256(master_key[kid], "tlm1:device:" + device_id + ":" + 
 ```
 
 Device secrets are derived, not stored. The backend holds one master key per `kid` as a Telnyx secret and nothing per device; the KV registry entry for a device holds its `kid` and `key_gen` (both non-secret) and its `sim_card_id`. A leaked registry reveals no keys, and a leaked device secret compromises one device.
+
+**One POST by hand**, with nothing but `curl` and `openssl` (set `INGEST_URL`, `DEVICE_ID` and `DEVICE_SECRET` from `./fieldlink provision`):
+
+```bash
+BODY='{"v":1,"device_id":"'$DEVICE_ID'","readings":[{"seq":0,"ts":'$(date +%s)'000,"temp_c":21.5,"on_mains":true}]}'
+SIG=$(printf 'TLM1\n%s\n%s\n%s' "$DEVICE_ID" k1 "$BODY" \
+  | openssl dgst -sha256 -mac HMAC -macopt "hexkey:$DEVICE_SECRET" -binary | openssl base64 -A | tr '+/' '-_' | tr -d '=')
+curl -s -X POST "$INGEST_URL/v1/telemetry" -H "Authorization: TLM1 $DEVICE_ID:k1:$SIG" --data-binary "$BODY"
+# {"ok":true,"accepted":1,"duplicate":0}      run it again: {"ok":true,"accepted":0,"duplicate":1}
+```
 
 **Rotation**, at two levels and with no redeploy for the common one:
 
@@ -328,6 +347,8 @@ mbp-field-01: HEALTHY  (layer: none, confidence: high)
 - **Runtime config.** `./fieldlink config temp_high_c=8 flags.watchdog=false` changes thresholds and feature flags in KV; ingest picks them up within 15 seconds.
 - **SIM actions.** `./fieldlink sim-action <device> standby|enable|disable` through the Wireless API binding, for cutting off a misbehaving device from the same place you diagnose it.
 - **Data-usage awareness.** A warning when the SIM passes `data_warn_pct` (80%) of its limit, and another when a SIM has no limit at all.
+- **The network's view of the SIM.** `./fieldlink sim-sessions <device>` reads the SIM's connectivity log through the same binding: registrations and data sessions with radio technology, serving network, APN and assigned address. The benchmark stores it with every run.
+- **Actor state on demand.** `./fieldlink state <device>` prints what the device's actor holds: latest reading, rolling window, sequence tracking, alerts, pending commands.
 
 ## Cost and reporting interval
 
@@ -370,11 +391,11 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 116 tests + bundle check
+npm run check                  # typecheck + 118 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
-ruff check . && python -m pytest          # 94 tests
+ruff check . && python -m pytest          # 99 tests
 
 scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```
@@ -392,6 +413,8 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 ## AI tooling
 
 `opencode.json` and `tui.json` enable [`@telnyx/opencode`](https://www.npmjs.com/package/@telnyx/opencode), which adds Telnyx Inference as an OpenCode provider and sets a Telnyx-hosted model as the default. Log in once with `opencode auth login --provider telnyx --method "API Key"`, then `opencode` in this directory uses it.
+
+The default model in `opencode.json` is `telnyx/moonshotai/Kimi-K2.6`, one of the five the plugin enables out of the box at version 0.1.5. The brief's examples use `telnyx/moonshotai/Kimi-K3`; run `/telnyx` in the TUI to see what the account offers and change `model` to match what was actually used.
 
 > **TODO(author):** say plainly which parts of this project were built with which tools and models, and what that was like. Do not leave this section as it is.
 

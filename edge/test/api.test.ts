@@ -215,6 +215,27 @@ describe("fleet-api", () => {
     });
   });
 
+  describe("SIM connectivity log", () => {
+    it("returns what the network recorded, without the SIM's identifiers", async () => {
+      const { api } = await stackWithDevice();
+      const res = await api("GET", "/v1/devices/d1/sim/sessions?limit=1");
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as { sim_card_id: string; sessions: Json[] };
+      expect(body.sim_card_id).toBe(SIM_ID);
+      expect(body.sessions).toEqual([
+        expect.objectContaining({ type: "data", rat: "LTE", plmn: "310-260", apn: "data00.telnyx", ipv4: "100.64.0.7" }),
+      ]);
+      expect(JSON.stringify(body)).not.toMatch(/imsi|imei|310260000000001/);
+    });
+
+    it("needs the admin token and a mapped SIM", async () => {
+      const stack = await stackWithDevice();
+      expect((await stack.api("GET", "/v1/devices/d1/sim/sessions", undefined, "wrong")).status).toBe(401);
+      await stack.provision("nosim", null);
+      expect((await stack.api("GET", "/v1/devices/nosim/sim/sessions")).status).toBe(409);
+    });
+  });
+
   describe("canary", () => {
     it("sends a signed probe through ingest and stays out of fleet views", async () => {
       const { api, ingestDeps } = await stackWithDevice();

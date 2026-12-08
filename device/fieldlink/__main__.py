@@ -26,7 +26,7 @@ import sys
 from pathlib import Path
 
 from . import __version__, netpath, protocol
-from .admin import ApiError, FleetApi, format_diagnosis
+from .admin import ApiError, FleetApi, format_diagnosis, format_sessions, format_state
 
 
 def load_dotenv() -> str | None:
@@ -232,6 +232,19 @@ def cmd_config(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_state(args: argparse.Namespace) -> int:
+    """The device's actor state as the backend holds it right now."""
+    res = _api().device(args.device_id)
+    print(json.dumps(res, indent=2) if args.json else format_state(res))
+    return 0
+
+
+def cmd_sim_sessions(args: argparse.Namespace) -> int:
+    res = _api().sim_sessions(args.device_id, args.limit)
+    print(json.dumps(res, indent=2) if args.json else format_sessions(res))
+    return 0
+
+
 def cmd_sim_action(args: argparse.Namespace) -> int:
     print(json.dumps(_api().sim_action(args.device_id, args.action), indent=2))
     return 0
@@ -341,6 +354,24 @@ def build_parser() -> argparse.ArgumentParser:
     sa.add_argument("device_id")
     sa.add_argument("action", choices=["enable", "disable", "standby"])
     sa.set_defaults(func=cmd_sim_action)
+
+    st = sub.add_parser(
+        "state", help="print the device's actor state (latest reading, window, alerts, seq tracking)"
+    )
+    st.add_argument("device_id")
+    st.add_argument(
+        "--json", action="store_true", help="the full snapshot, including window, events and commands"
+    )
+    st.set_defaults(func=cmd_state)
+
+    ss = sub.add_parser(
+        "sim-sessions",
+        help="what the mobile network saw: registrations and data sessions with radio technology, network and APN",
+    )
+    ss.add_argument("device_id")
+    ss.add_argument("--limit", type=int, default=20)
+    ss.add_argument("--json", action="store_true")
+    ss.set_defaults(func=cmd_sim_sessions)
     return p
 
 

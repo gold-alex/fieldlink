@@ -94,6 +94,8 @@ async function main(): Promise<void> {
   const telnyx = {
     simCards: {
       retrieve: (id: string) => sims.getSim(id),
+      listWirelessConnectivityLogs: (id: string, query?: { "page[size]"?: number }) =>
+        sims.listConnectivityLogs(id, query?.["page[size]"] ?? 20),
       actions: {
         enable: (id: string) => sims.enable(id),
         disable: (id: string) => sims.disable(id),

@@ -159,7 +159,22 @@ class Session:
             # Things the harness cannot observe; the operator records them (see BENCHMARK.md).
             "operator_notes": notes,
         }
+        if self.sim_available:
+            self.meta["network_seen_start"] = self.network_view()
         self.write_meta()
+
+    def network_view(self) -> list[dict[str, Any]] | dict[str, str]:
+        """The SIM's latest connectivity log entries: radio technology, serving network, APN.
+
+        This is the mobile network's own record, so it documents the environment
+        without relying on what the operator typed. Best effort: a failure is
+        recorded, never fatal.
+        """
+        assert self.api is not None
+        try:
+            return self.api.sim_sessions(self.device_id, 5).get("sessions", [])
+        except (ApiError, OSError) as e:
+            return {"error": str(e)}
 
     def write_meta(self) -> None:
         (self.out / "meta.json").write_text(json.dumps(self.meta, indent=2) + "\n")
@@ -203,6 +218,8 @@ class Session:
         self.meta["finished"] = _iso()
         self.meta["route_end"] = {"gateway": route_end.gateway, "interface": route_end.interface}
         self.meta["route_changed_during_run"] = route_end != self.route_start
+        if self.sim_available:
+            self.meta["network_seen_end"] = self.network_view()
         self.write_meta()
         print(f"raw data: {self.out}")
 
@@ -490,6 +507,7 @@ def summarize_run(run_dir: Path) -> dict[str, Any]:
         "interrupted": bool(meta.get("interrupted")),
         "route_changed_during_run": meta.get("route_changed_during_run"),
         "operator_notes": meta.get("operator_notes", {}),
+        "network_seen": _network_summary(meta),
         "cells": cells,
     }
     device_total = sum(t["lifetime_up"] + t["lifetime_down"] for t in totals.values())
@@ -558,6 +576,25 @@ def _md_table(headers: list[str], rows: list[list[Any]]) -> str:
     return "\n".join(out)
 
 
+def _network_summary(meta: dict[str, Any]) -> str | None:
+    """One line from the SIM's connectivity log: every distinct (radio, network, APN) seen around the run."""
+    seen: list[str] = []
+    for key in ("network_seen_start", "network_seen_end"):
+        rows = meta.get(key)
+        if not isinstance(rows, list):
+            continue
+        for row in rows:
+            parts = [
+                row.get("rat"),
+                row.get("plmn") and f"PLMN {row['plmn']}",
+                row.get("apn") and f"APN {row['apn']}",
+            ]
+            text = ", ".join(p for p in parts if p)
+            if text and text not in seen:
+                seen.append(text)
+    return "; ".join(seen) or None
+
+
 def render_markdown(
     summary: dict[str, Any],
     costs: list[dict[str, Any]],
@@ -573,8 +610,10 @@ def render_markdown(
     )
     if summary.get("route_changed_during_run"):
         lines.append("- **The default route changed during this run.** Treat the data as contaminated.")
+    if summary.get("network_seen"):
+        lines.append(f"- Network, as recorded by Telnyx for this SIM: {summary['network_seen']}")
     for key, value in summary["operator_notes"].items():
-        lines.append(f"- {key}: {value}")
+        lines.append(f"- {key} (operator note): {value}")
     lines.append("")
 
     measured = [c for c in summary["cells"] if "bytes_total_mean" in c and "gap_s" not in c]

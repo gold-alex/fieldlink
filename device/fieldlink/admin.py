@@ -90,11 +90,67 @@ class FleetApi:
     def sim_action(self, device_id: str, action: str) -> dict[str, Any]:
         return self.call("POST", f"/v1/devices/{device_id}/sim/{action}")
 
+    def sim_sessions(self, device_id: str, limit: int = 20) -> dict[str, Any]:
+        return self.call("GET", f"/v1/devices/{device_id}/sim/sessions?limit={int(limit)}")
+
     def get_config(self) -> dict[str, Any]:
         return self.call("GET", "/v1/config")
 
     def put_config(self, patch: dict[str, Any]) -> dict[str, Any]:
         return self.call("PUT", "/v1/config", patch)
+
+
+def format_state(res: dict[str, Any]) -> str:
+    """The device's actor state, short enough to read on one screen."""
+    s = res.get("summary") or {}
+    if not res.get("exists"):
+        return f"{s.get('device_id')}: registered, but its actor has not received a reading yet"
+    latest, window, rate, counters = (s.get(k) or {} for k in ("latest", "window", "rate", "counters"))
+    reading = ", ".join(
+        f"{k}={latest[k]}"
+        for k in ("seq", "temp_c", "on_mains", "battery_pct", "current_ma", "voltage_mv")
+        if k in latest
+    )
+    alerts = ", ".join(s.get("alerts_active") or []) or "none"
+    pending = [c for c in res.get("commands") or [] if c.get("acked_ms") is None]
+    lines = [
+        f"{s.get('device_id')}: {'online' if s.get('online') else 'OFFLINE'}, last seen {s.get('staleness_s')} s ago",
+        f"  latest reading   {reading or '-'}",
+        f"  sequence         epoch {s.get('epoch')}, max_seq {s.get('max_seq')}, gaps open {s.get('gaps_open')}",
+        f"  window           {window.get('count')} readings, temp {window.get('temp_min_c')} to {window.get('temp_max_c')} C,"
+        f" ingest lag p50 {window.get('lag_p50_ms')} ms / p95 {window.get('lag_p95_ms')} ms",
+        f"  rate             {rate.get('readings_last_min')} readings in the last complete minute",
+        f"  alerts active    {alerts}",
+        "  counters         "
+        + ", ".join(f"{k} {counters.get(k)}" for k in ("accepted", "late", "duplicate", "rejected", "lost")),
+        f"  commands pending {len(pending)}",
+        f"  recent events    {len(res.get('events') or [])} (full detail: --json)",
+    ]
+    return "\n".join(lines)
+
+
+def format_sessions(res: dict[str, Any]) -> str:
+    """The SIM's connectivity log as a table: what the mobile network saw, newest first."""
+    rows = res.get("sessions") or []
+    if not rows:
+        return f"{res.get('sim_card_id')}: the network has no connectivity log entries for this SIM yet"
+    cols = [
+        ("at", "seen by network"),
+        ("type", "type"),
+        ("state", "state"),
+        ("rat", "radio"),
+        ("plmn", "network"),
+        ("apn", "apn"),
+        ("ipv4", "ip"),
+    ]
+    table = [[label for _, label in cols]] + [[str(r.get(key) or "-") for key, _ in cols] for r in rows]
+    widths = [max(len(line[i]) for line in table) for i in range(len(cols))]
+    lines = [f"SIM {res.get('sim_card_id')} (device {res.get('device_id')})"]
+    lines += [
+        "  " + "  ".join(cell.ljust(w) for cell, w in zip(line, widths, strict=True)).rstrip()
+        for line in table
+    ]
+    return "\n".join(lines)
 
 
 def format_diagnosis(d: dict[str, Any]) -> str:

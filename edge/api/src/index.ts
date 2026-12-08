@@ -18,6 +18,7 @@ import { type SimApi } from "../../shared/src/sim";
 interface TelnyxClient {
   simCards: {
     retrieve(id: string): Promise<unknown>;
+    listWirelessConnectivityLogs?(id: string, query?: { "page[size]"?: number }): Promise<unknown>;
     actions: {
       enable(id: string): Promise<unknown>;
       disable(id: string): Promise<unknown>;
@@ -52,6 +53,11 @@ function simApiFrom(client: TelnyxClient | undefined): SimApi | null {
     enable: (id) => client.simCards.actions.enable(id),
     disable: (id) => client.simCards.actions.disable(id),
     setStandby: (id) => client.simCards.actions.setStandby(id),
+    listConnectivityLogs: async (id, limit) => {
+      if (!client.simCards.listWirelessConnectivityLogs) throw new Error("this Telnyx client has no connectivity log call");
+      // Awaiting the SDK's page promise yields the first page: an object with a `data` array.
+      return await client.simCards.listWirelessConnectivityLogs(id, { "page[size]": limit });
+    },
   };
 }
 
