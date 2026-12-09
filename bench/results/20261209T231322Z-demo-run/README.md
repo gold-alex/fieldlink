@@ -10,7 +10,7 @@ After the submission was sent. Every step of [docs/DEMO.md](../../../docs/DEMO.m
 | 23:19:45 | 2 | `over_temp` raised. 21.3 C at rest, fingers took it to 23.06 C and no further, so the first threshold (23.3) was never reached; lowered to 22.8 and the alert came on the third reading. Badge and event seen on the dashboard |
 | 23:21:29 | 3 | Thresholds set to 35/33 in KV; alert cleared on the following readings. Seen on the dashboard |
 | 23:22 | 4 | `sim duplicates` 6/6, `sim reorder` 8/8; 4 `duplicate` lines and 1 `late` line in the function log |
-| 23:23:29 | 5 | Airplane Mode. Board: `send_failed`, `fatal` (`Wifi Internal State Error`), restart. Backend: `device_offline` 23:23:38. `wifi_joined` 23:24:24, `sent` with `n` 3 at 23:24:34, `device_online`. `gaps open 0`, `lost 0` |
+| 23:23:29 | 5 | Airplane Mode. Board: `send_failed`, `fatal` (`Wifi Internal State Error`), restart. Backend: `device_offline` 23:23:38. `wifi_joined` 23:24:24, `sent` with `n` 3 at 23:24:34, `device_online`. `gaps open 0`, `lost 0`. The dashboard tile showed the device offline and then back |
 | about 23:25:30 | 6 | `sim-action disable`. `device_offline` 23:26:03. `diagnose` 32 s after the last reading: `SIM_NOT_ENABLED (layer: sim, confidence: high)`, "The SIM is 'disabled', so it is not allowed to pass data. The device is probably fine." |
 | 23:27 | 6 | `sim-action enable`; SIM `enabled` again by 23:27:45; Airplane Mode toggle; `device_online` 23:30:11 |
 | 23:31 | 8 | `set_interval seconds=2`, acknowledged by the board |
