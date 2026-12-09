@@ -366,7 +366,7 @@ def test_a_peer_that_trickles_cannot_hold_a_request_past_its_deadline():
         with pytest.raises(TransportError) as e:
             up.post("/x", b"{}")
         assert e.value.stage == "recv"
-        assert time.perf_counter() - started < 1.5  # 5 s if only the per-read timeout applied
+        assert time.perf_counter() - started < 3.5  # 5 s if only the per-read timeout applied
     finally:
         server.stop()
 

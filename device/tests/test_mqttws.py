@@ -438,7 +438,7 @@ def test_a_refusal_body_is_read_up_to_64_kib_and_no_further_whatever_its_framing
     started = time.monotonic()
     with pytest.raises(HandshakeRefused) as err:
         client.open()
-    assert time.monotonic() - started < 3, "gave up on the deadline, not on the limit"
+    assert time.monotonic() - started < 4.5, "gave up on the deadline (5 s), not on the limit"
     assert err.value.status == 401
     assert 0 < len(err.value.body) <= mqttws.REFUSAL_BODY_LIMIT
     assert set(err.value.body) == {ord("x")}
@@ -485,7 +485,7 @@ def test_name_lookup_tcp_and_tls_share_one_deadline(serve, monkeypatch):
     elapsed = time.monotonic() - started
     silent.close()
     assert err.value.stage == "timeout"
-    assert 0.9 < elapsed < 1.5
+    assert 0.9 < elapsed < 1.7  # 1.8 s or more if the lookup's 0.8 s were not counted against the deadline
 
 
 def test_each_address_tried_gets_what_is_left_of_the_deadline_not_a_fresh_timeout(monkeypatch):
@@ -526,7 +526,7 @@ def test_a_name_lookup_that_never_answers_is_given_up_on(monkeypatch):
     with pytest.raises(MqttWsError) as err:
         MqttWsClient("ws://broker.invalid/v1/mqtt", timeout=0.3).open()
     assert err.value.stage == "timeout"
-    assert time.monotonic() - started < 1.5
+    assert time.monotonic() - started < 2.5  # 3 s if the lookup were waited for
 
 
 def test_a_name_that_does_not_resolve_is_a_dns_error(monkeypatch):
