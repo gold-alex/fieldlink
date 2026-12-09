@@ -12,7 +12,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 - [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The laptop is not in the telemetry path: the USB cable gives the board power and gives you its log, nothing else. (On a battery pack the board runs the same, but then there is no T1: show the dashboard and T2 instead.)
 - [ ] Three terminals and one browser tab:
   - T1: `device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl`
-  - T2: `telnyx-edge logs telemetry-ingest --tail`
+  - T2: `telnyx-edge logs telemetry-ingest --tail` (the function's log: one `ingest` line per report). What the actor does by itself, such as the watchdog's `device_offline` event in step 5, is in a second stream: `telnyx-edge actors logs Device --tail --type runtime`. Open it in a fourth terminal if there is room.
   - T3: free, for commands
   - Browser: the dashboard (`$FLEET_API_URL/`, admin token pasted)
 - [ ] Make the demo faster, in this order. First `./fieldlink command esp32-01 set_interval seconds=5` (a downlink command) and wait for the board's `command` line in T1 saying `interval is now 5s`.
