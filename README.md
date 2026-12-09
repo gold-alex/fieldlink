@@ -35,7 +35,7 @@ What has been verified, and where:
 | Ingest handles duplicates, out-of-order, bursts and malformed input | 366 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
-| Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
+| Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. Not run: the keep-alive probe. Not available: a SIM-side byte count to compare with (the counter did not move while watched) |
 
 ## Try it in five minutes, with no hardware and no account
@@ -164,7 +164,7 @@ device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest" 
 device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl                       # the board restarts and starts reporting
 ```
 
-The board logs one JSON object per line. These lines are from this board against the deployed ingest function, **over lab Wi-Fi with its gateway guard set to that network** (the cellular run will be recorded in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md); it has not happened yet); the clock reads 2000-01-01 until NTP answers:
+The board logs one JSON object per line. These lines are from this board against the deployed ingest function, **over lab Wi-Fi with its gateway guard set to that network** (the same lines from the run over the SIM are in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md)); the clock reads 2000-01-01 until NTP answers:
 
 ```
 {"evt": "wifi_joined", "ip": "10.0.0.176", "gateway": "10.0.0.1", "rssi": -64, "ts": "2000-01-01T00:00:07Z", ...}
@@ -196,7 +196,7 @@ Two independent checks and one manual condition, because "it works" does not pro
 2. **On the phone:** it is joined to no Wi-Fi network, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
 3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
-The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) is where the real run's evidence goes.
+The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. What settled it in practice was the source address: traffic through the hotspot arrives from the address in the SIM's own connectivity log. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular", has the run.
 
 ## Telemetry schema
 

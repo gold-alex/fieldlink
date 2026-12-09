@@ -46,7 +46,7 @@ its behaviour, not its code: `flcore` (protocol/outbox/replies) and `flapp` (con
 parsing, scheduling) are pure logic covered by `pytest` under CPython, `storage`/`bme280` keep
 their own CPython tests, `flmain` is board wiring and `main.py` a stub that starts it. It has
 run on the board against the local backend and against the deployed ingest with TLS verification
-on, both over lab Wi-Fi; nothing has run over the SIM yet. Keep that split: no board-only imports
+on, over lab Wi-Fi, and on 2026-12-09 over the Telnyx eSIM through the phone's hotspot (docs/FIELD-NOTES.md has the proof of path). Keep that split: no board-only imports
 outside `flmain.py`/`main.py`, and no CPython-only syntax in anything the board imports (this MicroPython build
 rejects dict/list unpacking in displays (`{**a}`, `[*a]`) as a SyntaxError, its `str` has no
 `isalpha`/`isdigit`/`isalnum`, and `float` has no `is_integer`; `round(x)` returns an int).
