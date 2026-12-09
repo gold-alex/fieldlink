@@ -1,0 +1,26 @@
+home egress before: (home connection, address withheld)
+on the hotspot 19:49:15: 172.20.10.11 gateway 172.20.10.1
+opendns: 100.123.240.113
+google:  "64.16.243.224"
+akamai:  100.123.240.113
+opendns: 100.123.240.113
+google:  "64.16.243.224"
+akamai:  100.123.240.113
+opendns: 100.123.240.113
+google:  "64.16.243.224"
+akamai:  100.123.240.113
+--- icmp traceroute to the backend as resolved here
+backend resolves to 153.116.17.2
+traceroute to 153.116.17.2 (153.116.17.2), 10 hops max, 48 byte packets
+ 1  172.20.10.1  12.250 ms
+ 2  *
+ 3  169.254.6.9  148.476 ms
+ 4  *
+ 5  172.25.0.15  245.945 ms
+ 6  64.16.247.85  99.883 ms
+ 7  172.25.0.12  256.149 ms
+ 8  64.16.247.84  91.185 ms
+ 9  38.142.7.180  199.429 ms
+10  *
+done 19:49:34
+back on the home connection

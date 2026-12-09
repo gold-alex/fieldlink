@@ -20,7 +20,7 @@ There are two device implementations that speak the same protocol. The **ESP32 f
 
 ## Status
 
-> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the SIM's data counter had not moved when this was written, so the SIM-side check of that run is still open.
+> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the traffic carried the SIM's own session address and left through Telnyx's network, and the SIM's data counter had not caught up when this was written.
 
 | | |
 |---|---|
@@ -36,7 +36,7 @@ What has been verified, and where:
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
-| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. Not run: the keep-alive probe. Not confirmed: the SIM-side byte count (the counter did not move while watched) |
+| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. Not run: the keep-alive probe. Not available: a SIM-side byte count to compare with (the counter did not move while watched) |
 
 ## Try it in five minutes, with no hardware and no account
 

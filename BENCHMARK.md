@@ -1,6 +1,6 @@
 # What does one telemetry report cost over a Telnyx SIM?
 
-> **Status: one cellular session is in (2026-12-09): the idle control and the 760-request main run.** The keep-alive probe was not run, the idle control was 5 minutes, and the SIM's data counter had not moved when this was written, so the device-side byte counts are not yet checked against the SIM's own. Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
+> **Status: one cellular session is in (2026-12-09): the idle control and the 760-request main run.** The keep-alive probe was not run, the idle control was 5 minutes, and the SIM's data counter had not moved when this was written, so the device-side byte counts are not yet checked against the SIM's own (that the traffic was on the SIM is shown by its session address; see Conditions). Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
 
 ## The question
 
@@ -97,7 +97,7 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 
 ## Results
 
-One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was not run; and the SIM's data counter did not move while it was being watched, so nothing here is confirmed against the SIM's own count yet.
+One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was not run; and the SIM's data counter did not move while it was being watched, so the byte counts are the device's and are not checked against the SIM's own. That the traffic was on the SIM is established another way, below.
 
 ### Conditions
 
@@ -113,7 +113,7 @@ One session on 2026-12-09, from `bench report` over the two run folders in [`ben
 | Ingest endpoint | `https://telemetry-ingest-38c48e0d-a.telnyxcompute.com`. Its name resolves by location: `153.116.17.2` through the hotspot, `66.93.176.101` from the home connection a minute earlier |
 | Other traffic on the link | The Mac ran a packet filter for the session that let only DNS, DHCP, ICMP and the backend's addresses out; without it, earlier the same morning and with the phone as the only route, the Mac's own background traffic was 2.6 MB of upload in 10 s. With it: about 700 bytes in both directions in the 10 s before the first run started |
 
-**How it is known that this went over the Telnyx SIM, and what is not yet known.** Every connection the harness opened left through the phone (`172.20.10.1`); `path_violations` is 0 in both runs and the route did not change. The phone's data line was the Telnyx eSIM: ten minutes before the run a what-is-my-address page opened on the phone named Telnyx as the provider, and the backend's name resolved through the hotspot to a different address than it does from the home connection. What is missing is the SIM's own account of it: `current_billing_period_consumed_data` read 0.0113 MB before, during and after, through 5.09 MB of benchmark traffic. See "Device side against SIM side".
+**How it is known that this went over the Telnyx SIM.** Every connection the harness opened left through the phone (`172.20.10.1`); `path_violations` is 0 in both runs and the route did not change. Nine minutes after the run, from the same Mac on the same hotspot, three public DNS services were asked which address the queries arrived from ([`bench/results/20261209T194915Z-egress-check.txt`](bench/results/20261209T194915Z-egress-check.txt)). Two answered `100.123.240.113`, which is the address Telnyx's connectivity log shows for this SIM's data session on the `dc2-telnyx-internet-01` APN, created 17:57:11 UTC and still the current one. The third answered `64.16.243.224`, in `64.16.224.0/19`, registered to TELNYX LLC, and an ICMP trace to the backend passes through the same range. So the traffic carried this SIM's own session address and left through Telnyx's network. What the SIM's data counter says is a separate matter: `current_billing_period_consumed_data` read 0.0113 MB before, during and after, through 5.09 MB of benchmark traffic. See "Device side against SIM side".
 
 ### Idle control
 
@@ -181,7 +181,7 @@ SIM-side ground truth (Telnyx Wireless API, `current_billing_period_consumed_dat
 - device side counted **5.0885 MB** over the same period
 - the counter did not move while it was being watched, so no SIM / device ratio can be computed from this run (the counter lags; watch longer with --settle, or send more data)
 
-The counter was read 35 times over the 25 minutes of the run and its 10-minute settle, and 12 times during the idle control, and returned the same value every time. Either it refreshes on a slower cadence than 30 minutes, or it had not started counting this session. Which of the two is not known at the time of writing; the readings are in `sim.jsonl` in each run folder.
+The counter was read 35 times over the 25 minutes of the run and its 10-minute settle, and 12 times during the idle control, and returned the same value every time. The traffic was on this SIM (see Conditions), so the counter is behind by more than an hour at least; how far behind it runs is not documented where I looked and was not established here. The readings are in `sim.jsonl` in each run folder.
 
 ### The ESP32 against the SIM counter
 
