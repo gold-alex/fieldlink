@@ -1,0 +1,31 @@
+Bench tests on the ESP32 + BME280, 2026-12-09 22:43 to 22:50 UTC, after the demo rehearsal.
+Board on USB, no network. Firmware as flashed for the benchmark and the rehearsal (not changed).
+Question: can a restart in the middle of a sensor read leave the sensor not answering (seen once
+that afternoon: 31 restarts on ENODEV, cleared only by removing power), and where did one reading
+of 11.3 C among readings of 20 to 23 C come from?
+
+stick.py   a read abandoned after the address byte, sensor left driving the data line low
+  1 before: chip id 0x60
+  2 acks (True, True, True) SDA level after abandoning the read: 0 (0 = held by the sensor)
+  3 driver read with the bus held: chip id 0x60
+  4 SDA after the driver's attempt: 1
+  5 held again: 0
+  -> the I2C driver recovers from a held data line by itself. Not the cause.
+
+stress.py  35 hard restarts (EN pulse) at random moments while the board read the sensor in a tight loop
+  trials 35 not ok 0
+  -> the sensor answered after every restart. Not reproduced.
+
+outlier.py readings compared with their median (outlier = more than 1 C away)
+  back-to-back n 600 min 22.24 median 22.46 max 22.49 outliers []
+  new driver object each time n 300 min 22.27 median 22.45 max 22.47 outliers []
+  5 ms apart n 300 min 22.34 median 22.46 max 22.48 outliers []
+  status 'measuring' bit on the first poll: 50 of 50
+  (the first line is from the first run of the script, which then ran out of memory building
+  driver objects without collecting; the other three are from the rerun with gc.collect().)
+
+first.py   the first reading after an interrupted one, 12 after a soft stop and 12 after a hard restart
+  first readings after an interrupted read: 24 of 24 min 22.27 max 22.39
+
+Neither fault was reproduced. Both remain unexplained. A marginal connection on the sensor's
+jumper wires would explain both and was not tested.
