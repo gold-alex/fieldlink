@@ -534,6 +534,9 @@ def s_watchdog(ctx: Context) -> None:
     try:
         ctx.api.put_config({"expected_interval_s": 1, "offline_after_missed": 2})
         print("      note  waiting 17 s for ingest to pick up the new config from KV")
+        # The heartbeat settings are fleet-wide, so this reaches every device on the backend.
+        print("      note  fleet-wide setting: until it is restored (about 60 s from now, counting the")
+        print("            config cache), a real device reporting slower than every 7 s shows as offline")
         time.sleep(17)
         dev.send([dev.reading(0)])
         st = ctx.state(dev)

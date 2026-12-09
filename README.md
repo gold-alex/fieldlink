@@ -22,17 +22,17 @@ It is my submission for the Telnyx "Connected Devices: IoT & Wireless" challenge
 
 | | |
 |---|---|
-| Live ingest URL | TODO(author): `https://telemetry-ingest-<prefix>.telnyxcompute.com/v1/telemetry` |
-| Dashboard | TODO(author): `https://fleet-api-<prefix>.telnyxcompute.com/` (needs the admin token) |
+| Live ingest URL | `https://telemetry-ingest-38c48e0d-a.telnyxcompute.com/v1/telemetry` (`GET /health` answers `ok`) |
+| Dashboard | `https://fleet-api-22240356-8.telnyxcompute.com/` (needs the admin token) |
 | Reviewer access | A device credential and the admin token are shared privately on request; neither is in this repository. |
 
 What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 144 backend tests; 12 simulator scenarios (82 assertions) against the two function entry points | passing locally and in CI |
-| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 141 device tests, including TLS on loopback | passing locally and in CI |
-| The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | TODO(author) |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 165 backend tests; 12 simulator scenarios (82 assertions) against the two function entry points | passing locally and in CI |
+| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 306 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
+| The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 15 scenarios, 94 checks, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, SIM data counter and live data session | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
 
@@ -390,7 +390,9 @@ openssl s_client -connect "$HOST:443" -servername "$HOST" </dev/null 2>/dev/null
 device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"
 ```
 
-It checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock conversion, envelope formatting of awkward floats (single precision must never leak `22.610001`), NVS round-trips, outbox persistence and settling, the reply/epoch/command paths, and takes one live BME280 reading; it prints one `PASS` line per check, uses its own NVS namespace and outbox file, and cleans both up.
+**Changing network.** `scripts/esp32-wifi.sh` moves the board to another Wi-Fi network without a redeploy: it asks for the network name and password on the terminal (the password is not echoed, printed or put on a command line), rewrites `config.json`, copies only that file to the board and restarts it. With no arguments it sets the gateway guard to the iPhone hotspot's `172.20.10.1`; `--gateway 10.0.0.1` is for a bench network. The guard cannot be switched off.
+
+The self-test checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock conversion, envelope formatting of awkward floats (single precision must never leak `22.610001`), NVS round-trips, outbox persistence and settling, the reply/epoch/command paths, and takes one live BME280 reading; it prints one `PASS` line per check, uses its own NVS namespace and outbox file, and cleans both up.
 
 **Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `samples_missed`, `outbox_overflow`, `agent_stop`, and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
 
@@ -398,7 +400,7 @@ It checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock convers
 
 **Memory budget.** System heap free is about 137 kB at boot, about 80 kB after Wi-Fi joins, about 54 kB after the pinned Python-heap growth of about 32 kB, and about 10 kB during a TLS handshake. The firmware modules are precompiled with `mpy-cross` because compiling `flcore.py` on the board alone takes 59 kB of system heap. Batches are 20 readings per request. The CA file is ISRG Root X1. This run was over lab Wi-Fi, not the cellular SIM.
 
-> None of this has run over the cellular SIM yet: the board was proven against the local backend over lab Wi-Fi, so this section describes behaviour and how to reproduce it, not results. TLS to the deployed functions is exercised once the deploy exists.
+> None of this has run over the cellular SIM yet. The board has run against the local backend and against the deployed ingest function with TLS verification on, both over lab Wi-Fi, so this section describes behaviour and how to reproduce it; it reports no cellular result.
 
 ## Cost and reporting interval
 
@@ -443,11 +445,11 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 144 tests + bundle check
+npm run check                  # typecheck + 165 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
-ruff check . && python -m pytest          # 304 tests
+ruff check . && python -m pytest          # 306 tests
 
 scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```

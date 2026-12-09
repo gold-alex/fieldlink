@@ -12,7 +12,7 @@ first, then `docs/ARCHITECTURE.md`.
 | `edge/shared/src` | All backend logic: protocol, auth, device state, registry, diagnosis, dashboard |
 | `edge/local`, `edge/test` | In-memory fakes, local dev server, tests (vitest) |
 | `device/fieldlink` | CPython device agent, simulator, benchmark harness, admin CLI (`./fieldlink`) |
-| `device/esp32` | MicroPython firmware for ESP32+BME280: `flcore`/`flapp` (portable logic, tested under CPython), `storage`, `bme280`, `main` (board wiring), `selftest` |
+| `device/esp32` | MicroPython firmware for ESP32+BME280: `flcore`/`flapp` (portable logic, tested under CPython), `storage`, `bme280`, `flmain` (board wiring), `main` (boot stub), `selftest` |
 | `schema/` | `telemetry.v1.schema.json` and the test vectors both languages are checked against |
 | `docs/`, `BENCHMARK.md` | Architecture, demo script, field notes, benchmark method |
 
@@ -44,10 +44,10 @@ requires device code in Python, so the firmware is MicroPython. The CPython agen
 `device/fieldlink` (SQLite, threads, `ssl.MemoryBIO`) does not run there; `device/esp32` ports
 its behaviour, not its code: `flcore` (protocol/outbox/replies) and `flapp` (config, HTTP/1.1
 parsing, scheduling) are pure logic covered by `pytest` under CPython, `storage`/`bme280` keep
-their own CPython tests, and `main` is board wiring. It has run on the board against the local
-backend (`device/esp32` bring-up, selftest + live readings over lab Wi-Fi); TLS to the deployed
-functions is exercised once the deploy exists. Keep that split: no board-only imports outside
-`main.py`, and no CPython-only syntax in anything the board imports (this MicroPython build
+their own CPython tests, `flmain` is board wiring and `main.py` a stub that starts it. It has
+run on the board against the local backend and against the deployed ingest with TLS verification
+on, both over lab Wi-Fi; nothing has run over the SIM yet. Keep that split: no board-only imports
+outside `flmain.py`/`main.py`, and no CPython-only syntax in anything the board imports (this MicroPython build
 rejects dict/list unpacking in displays (`{**a}`, `[*a]`) as a SyntaxError, its `str` has no
 `isalpha`/`isdigit`/`isalnum`, and `float` has no `is_integer`; `round(x)` returns an int).
 
