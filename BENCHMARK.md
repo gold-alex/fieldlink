@@ -97,7 +97,7 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 
 ## Results
 
-One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was cut to one trial at five gaps (9 minutes, not 55); and the SIM's data counter did not move while it was being watched, so the byte counts are the device's and are not checked against the SIM's own. That the traffic was on the SIM is established another way, below.
+One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was cut to one trial at five gaps (9 minutes, not 55); and the SIM's data counter did not move while it was being watched, so the per-run byte counts are the device's and are not checked against the SIM's own; the SIM-side total that appeared once the session was closed is under "Device side against SIM side". That the traffic was on the SIM is established another way, below.
 
 ### Conditions
 
@@ -208,7 +208,7 @@ What that number is, and is not:
 
 The board ran as a client of the hotspot for 20 minutes with the Telnyx eSIM carrying the data (19:43:34 to 20:03:34 UTC): 121 requests, one new TLS connection each, none failed, 122 readings accepted. Its log and the counter readings taken once a minute are in [`bench/results/20261209T194334Z-esp32-on-sim/`](bench/results/20261209T194334Z-esp32-on-sim/).
 
-The quotient this section was meant to report cannot be computed. The SIM's counter read 0.0113 MB at the start and 0.011873 MB at the end, a rise of about 570 bytes, while the firmware counted 53,328 bytes of HTTP requests sent and 4,598 bytes of response bodies received in that window, above TLS and before any handshake. The counter did not track this traffic in the hour it was watched, so there is no bytes-per-report figure for the demo device. The board was not quite alone on the link either: the Mac joined for one minute at 19:49 for the address check described under Conditions, sending DNS queries and one ICMP trace.
+The quotient this section was meant to report cannot be computed. The SIM's counter read 0.0113 MB at the start and 0.011873 MB at the end, a rise of about 570 bytes, while the firmware counted 53,328 bytes of HTTP requests sent and 4,598 bytes of response bodies received in that window, above TLS and before any handshake. The counter does not post usage while the data session is open (see "Device side against SIM side"), and the session stayed open through this run, so there is no bytes-per-report figure for the demo device. The board was not quite alone on the link either: the Mac joined for one minute at 19:49 for the address check described under Conditions, sending DNS queries and one ICMP trace.
 
 What the run does give is latency on the device the demo uses: 2.9 s at the median for a report, 4.5 s at the 95th percentile, 14.4 s at worst, each including a full TLS 1.2 handshake on the microcontroller.
 
