@@ -1,6 +1,6 @@
 # What does one telemetry report cost over a Telnyx SIM?
 
-> **Status: one cellular session is in (2026-12-09): the idle control and the 760-request main run.** The keep-alive probe was not run, the idle control was 5 minutes, and the SIM's data counter rose by 573 bytes in the whole session, so the device-side byte counts are not checked against the SIM's own (that the traffic was on the SIM is shown by its session address; see Conditions). Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
+> **Status: one cellular session is in (2026-12-09): the idle control, the 760-request main run and a short keep-alive probe.** The probe was one trial at five gaps instead of the planned 55 minutes, the idle control was 5 minutes, and the SIM's data counter rose by 573 bytes in the whole session, so the device-side byte counts are not checked against the SIM's own (that the traffic was on the SIM is shown by its session address; see Conditions). Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
 
 ## The question
 
@@ -97,7 +97,7 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 
 ## Results
 
-One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was not run; and the SIM's data counter did not move while it was being watched, so the byte counts are the device's and are not checked against the SIM's own. That the traffic was on the SIM is established another way, below.
+One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was cut to one trial at five gaps (9 minutes, not 55); and the SIM's data counter did not move while it was being watched, so the byte counts are the device's and are not checked against the SIM's own. That the traffic was on the SIM is established another way, below.
 
 ### Conditions
 
@@ -169,7 +169,17 @@ Session resumption was offered on all 200 `resume-b1` requests and accepted on n
 
 ### Idle keep-alive survival
 
-Not run. The probe takes about 55 minutes and did not fit before the deadline. The consequence is in the cost table: the keep-alive rows assume a connection survives the reporting interval, and how long one survives on this network was not measured. The 200 `keepalive-b1` requests one second apart used a single connection with no retry, which shows only that one second is short enough.
+A shortened probe, 20:25 to 20:33 UTC over the same hotspot ([`bench/results/20261209T202510Z-probe/`](bench/results/20261209T202510Z-probe/)): one trial per gap, not three, and five gaps, not the planned range up to ten minutes. Before it started, the same what-is-my-address lookups as under Conditions returned `100.123.240.113` and `64.16.243.224` again; `path_violations` 0.
+
+| idle gap | request after the gap |
+|---|---|
+| 30 s | same connection |
+| 60 s | same connection |
+| 90 s | connection gone, a new one was opened |
+| 120 s | connection gone, a new one was opened |
+| 180 s | connection gone, a new one was opened |
+
+So on this network and endpoint an idle keep-alive connection lasts somewhere between 60 and 90 seconds. It is one trial per gap, which is enough to place the boundary and not enough to say how reliable 60 s is. The same boundary (alive at 60 s, gone at 120 s) was seen from an ordinary connection, which points at the endpoint's idle timeout and not at the mobile network. The consequence for the cost table: the keep-alive rows apply to the 10 s and 60 s intervals, with 60 s close to the edge, and not to 300 s or longer, where every report pays for a new handshake unless the device sends something in between to hold the connection.
 
 ### Device side against SIM side
 
@@ -181,7 +191,9 @@ SIM-side ground truth (Telnyx Wireless API, `current_billing_period_consumed_dat
 - device side counted **5.0885 MB** over the same period
 - the counter did not move while it was being watched, so no SIM / device ratio can be computed from this run (the counter lags; watch longer with --settle, or send more data)
 
-The counter was read 35 times in the 25 minutes from the start of the run to the end of its 10-minute settle, and 12 times during the idle control, and returned the same value every time. The traffic was on this SIM (see Conditions). In the raw files the counter is flat from 19:09:57 to 19:57:53 UTC, through all 5.09 MB, and then rises by 573 bytes. Whether it is late or is not counting this traffic cannot be told from one session, and its timing is not documented where I looked. The readings are in `sim.jsonl` in each run folder.
+The counter was read 35 times in the 25 minutes from the start of the run to the end of its 10-minute settle, and 12 times during the idle control, and returned the same value every time. The traffic was on this SIM (see Conditions). In the raw files the counter is flat from 19:09:57 to 19:57:53 UTC, through all 5.09 MB, and then rises by 573 bytes. The readings are in `sim.jsonl` in each run folder.
+
+A second SIM-side source says why. Telnyx's wireless detail records for the SIM, requested at 20:22 UTC for 17:00 to 20:20 ([`bench/results/20261209T202208Z-wireless-detail-records.csv`](bench/results/20261209T202208Z-wireless-detail-records.csv), subscriber identifiers removed), hold nine records, each under 4 kB, seven of them flagged OTA, summing to 0.0113 MB: the counter's value, to the records' four decimal places. So the counter is not late against the records; it is their sum. What is missing is any record for the internet-APN data session that carried the benchmark. Every one of the nine records has the closure cause `NormalRelease`, and that data session had no closing entry in the connectivity log when the report was pulled. The reading that fits is that usage is written when a session closes, so a long-lived session shows nothing until then. That is an inference from one day's records, not something the documentation states where I looked.
 
 ### The ESP32 against the SIM counter
 
@@ -225,11 +237,13 @@ Batching is the second lever and it compounds with the first. Ten readings in on
 
 Session resumption bought nothing on this path: the server accepted none of 200 resumed sessions, so a device that reconnects for every report pays for a full handshake every time whatever it offers.
 
+Keeping a connection open has a limit that the short probe put between 60 and 90 seconds of idle time on this endpoint. So the keep-alive saving is real for a device reporting every 10 s, marginal at one report a minute, and not available at five minutes unless the device sends something in between.
+
 Latency follows the same split: 849 ms at the median for a report that opens a connection, 335 ms on an open one, with 95th percentiles of 2.0 s and 1.2 s.
 
 For this use case (a temperature reading that matters within a minute or two), a fresh connection every 60 s is 392 MB a month per device, which fits under the 512 MB limit on this SIM group with little room; every 10 s is 2,349 MB and does not fit. A report every 5 minutes is 78 MB. The ESP32 firmware opens a new connection per report because an open TLS session costs it memory it does not have (README, "Memory budget"), so for that device the fresh rows are the ones that apply, and batching several readings into one request every few minutes is the change that would cut its data most.
 
-What the SIM billed that the device never saw is the question this run could not answer: the SIM's counter did not move in the half hour it was watched.
+What the SIM billed that the device never saw is the question this run could not answer. The SIM's counter did not move in the half hour it was watched, and Telnyx's detail records, pulled afterwards, held no record yet for the data session that carried the run (see "Device side against SIM side").
 
 ## Threats to validity, and limits
 
