@@ -104,11 +104,11 @@ One session on 2026-12-09, from `bench report` over the two run folders in [`ben
 | | |
 |---|---|
 | Date and local time | 2026-12-09, 12:09 to 12:40 MST (19:09 to 19:40 UTC) |
-| Location (indoor / outdoor, city) | indoor. TODO(author): city |
+| Location (indoor / outdoor, city) | indoor, Denver, CO |
 | Carrier the SIM attached to (PLMN) | 310-260, as Telnyx recorded it for this SIM (`network_seen_*` in `meta.json`). Earlier the same morning the SIM also registered on 311-480 |
 | Radio access technology | EUTRA (LTE) in Telnyx's record of the data session, created 17:57 UTC and not replaced before the run ended. Band not recorded |
 | Signal (RSRP / RSRQ / SINR from Field Test Mode) | not recorded |
-| Router and its firmware | iPhone sharing the Telnyx eSIM through Personal Hotspot **over Wi-Fi** (over USB the phone never handed the Mac an address). TODO(author): iPhone model, iOS version |
+| Router and its firmware | iPhone sharing the Telnyx eSIM through Personal Hotspot **over Wi-Fi** (over USB the phone never handed the Mac an address). iPhone 15, iOS 27.2.1 (modem firmware not recorded) |
 | Device | MacBook Pro (Mac14,9), macOS 26.6.2, Python 3.14.7, OpenSSL 3.6.3 |
 | Ingest endpoint | `https://telemetry-ingest-38c48e0d-a.telnyxcompute.com`. Its name resolves by location: `153.116.17.2` through the hotspot, `66.93.176.101` from the home connection a minute earlier |
 | Other traffic on the link | The Mac ran a packet filter for the session that let only DNS, DHCP, ICMP and the backend's addresses out; without it, earlier the same morning and with the phone as the only route, the Mac's own background traffic was 2.6 MB of upload in 10 s. With it: about 700 bytes in both directions in the 10 s before the first run started |
@@ -214,8 +214,6 @@ A keep-alive row is only achievable at intervals shorter than the idle time a co
 No rate was supplied, so there are no dollar figures: megabytes per month are what was measured, and they are device-side bytes with no SIM-side correction.
 
 ## What the results mean
-
-> **TODO(author):** draft, written from the numbers above. Check every line, put it in your own words, then delete this marker.
 
 The hypothesis held. A report with one reading is 9,063 bytes on the wire when it opens its own connection, and 203 of those bytes are the reading: 2.2%. The same report on a connection that is already open is 889 bytes, a tenth. Nothing about the encoding of the reading can move the number that far.
 

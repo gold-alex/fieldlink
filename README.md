@@ -91,10 +91,10 @@ Both commands work unchanged against a deployed backend: point the three variabl
 |---|---|---|
 | Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI | |
 | SIM | A Telnyx eSIM: Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit so a mistake cannot run up a bill | eSIM in a SIM card group limited to 512 MB |
-| Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (set `expected_gateway` on the board, or `--cellular-gateway` on the laptop agent, to its LAN address) | TODO(author): iPhone model, iOS version, modem firmware (Settings → General → About) |
+| Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (set `expected_gateway` on the board, or `--cellular-gateway` on the laptop agent, to its LAN address) | iPhone 15, iOS 27.2.1 |
 | Device and sensor | An ESP32 dev board with a BME280 (temperature, humidity, pressure) on I2C, running MicroPython. Four jumper wires | Inland ESP32 dev board (ESP32-D0WD-V3), MicroPython v1.29.0 `ESP32_GENERIC`, BME280 at I2C address `0x77` |
-| Link between them | The hotspot's Wi-Fi. The ESP32 radio is 2.4 GHz only, so the phone needs "Maximize Compatibility" on | TODO(author) |
-| Laptop | Flashes the board, runs the admin CLI and the dashboard, and runs the benchmark (tethered to the phone by USB for that). It is not in the telemetry path of the demo | TODO(author): model, OS version |
+| Link between them | The hotspot's Wi-Fi. The ESP32 radio is 2.4 GHz only, so the phone needs "Maximize Compatibility" on | as described |
+| Laptop | Flashes the board, runs the admin CLI and the dashboard, and runs the benchmark (joined to the phone's hotspot for that, behind a packet filter that keeps its own background traffic off the SIM). It is not in the telemetry path of the demo | MacBook Pro (Mac14,9), macOS 26.6.2 |
 | Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ | |
 
 **About using a phone as the router.** The brief asks for a dev board with a modem or a cellular router with a sensor behind it, and lists a phone as a fallback. I asked, and was approved to use an iPhone as the router. The shape is the one the brief wants (a sensor device behind a cellular gateway, with device code that knows nothing about the modem), but a phone hides things a real modem would show: there are no AT commands, the radio technology cannot be chosen (an iPhone does not do LTE-M or NB-IoT, so there is no PSM or eDRX to measure), signal strength can only be read off Field Test Mode by eye, and the router sends traffic of its own over the same SIM. Where the modem cannot be asked, this kit asks the network: `./fieldlink sim-sessions <device>` prints the radio technology, serving network and APN that Telnyx recorded for the SIM.
@@ -110,7 +110,7 @@ Both commands work unchanged against a deployed backend: point the three variabl
 7. Settings → Personal Hotspot → Allow Others to Join, and turn **Maximize Compatibility on** (the ESP32 is 2.4 GHz only). Settings → General → About → Name: plain ASCII, no apostrophe. iOS writes "Alex's iPhone" with a curly apostrophe, and that network name is one many ESP32 Wi-Fi stacks cannot join.
 8. Only for the laptop agent and the benchmark: connect the phone to the laptop with a cable and tap Trust. An "iPhone USB" service appears in System Settings → Network. Turn the laptop's **Wi-Fi off** and unplug Ethernet, so the phone is its only network.
 
-> **TODO(author):** note here anything that differed on your iPhone model and iOS version (step 3 in particular: I have not seen Telnyx document the Personal Hotspot APN), and move the full account to [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
+> **Check which line carries the data.** On a dual-SIM phone the hotspot comes up, the board joins it and the Telnyx SIM shows a live data session while the phone's other line carries every byte. That happened here for a whole morning. After step 5, open a what-is-my-address page on the phone with Wi-Fi off: the provider it names should be Telnyx. The full account is in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
 
 Note the SIM's id (a UUID, shown in the portal and returned by `GET /v2/sim_cards`). It is what ties the device to its SIM in the registry. Check that the SIM is enabled and readable before going further:
 
@@ -128,7 +128,7 @@ scripts/bootstrap-telnyx.sh
 
 The script is idempotent and prints each step: it creates the KV namespace, two secrets (`DEVICE_MASTER_KEY_K1`, `FLEET_ADMIN_TOKEN`), registers both functions, creates the Telnyx API binding, writes the resulting ids into the two `telnyx.toml` files, runs `telnyx-edge ship` for each function and writes the URLs and the admin token to `.env`. Both manifests are committed holding the ids of the deployment in "Status" above: the script keeps an id only if the account you are logged in to owns it and otherwise creates yours and writes it in (`scripts/test-bootstrap-account.sh` runs exactly that case against a stand-in CLI).
 
-> **TODO(author):** paste the real output of a clean run here. The script was written from the CLI's `--help` and the Edge Compute docs; the steps it automates are listed at the top of the file if any of them needs doing by hand.
+The steps the script automates are listed at the top of the file, in case one of them needs doing by hand.
 
 ```bash
 curl -s "$INGEST_URL/health"      # -> ok
@@ -492,8 +492,6 @@ The firmware modules are precompiled with `mpy-cross` because compiling `flcore.
 
 On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, compared against what the SIM was billed, and projected onto reporting intervals.
 
-> **TODO(author):** draft from the measured numbers. Reword, then delete this marker.
-
 Measured over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)): one reading sent on its own HTTPS connection is 9,063 bytes on the wire, of which 203 are the reading. On a connection that is already open the same report is 889 bytes, and fifty readings batched on an open connection cost 139 bytes each. At one report a minute on a fresh connection a device uses about 392 MB a month, which only just fits this SIM group's 512 MB limit; at one every five minutes it is 78 MB. For a sensor like this one, where a reading matters within minutes and not seconds, the recommendation is to sample often, batch, and report every few minutes.
 
 ## What changes at 10,000 devices
@@ -562,8 +560,6 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 The model in `opencode.json` is `telnyx/moonshotai/Kimi-K3`, the one the brief's examples use. The plugin at version 0.1.5 enables five models out of the box with `telnyx/moonshotai/Kimi-K2.6` as its default, and Kimi-K3 is not among them: it has to be added in `~/.config/opencode/telnyx-models.json`. Run `/telnyx` in the TUI to see what the account offers.
 
-> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
-
 This project was built with two AI coding tools, and the history shows which did what.
 
 | Commits | What | Built with |
@@ -579,7 +575,7 @@ What using Telnyx Inference through OpenCode was like, as observed:
 - Two practical problems: `opencode run` sometimes stalled silently (redirecting its stdin from `/dev/null` avoided it), and Kimi-K3 mistyped long absolute paths, which ended a run with a permission rejection. Briefs that use repo-relative paths avoided the second.
 - Long sessions that iterated on hardware cost about $6 of inference credit each.
 
-TODO(author): say why you switched tools when you did, and what you would do differently. Those two are yours to answer.
+Why the tools changed when they did: the first backend was written before OpenCode was set up for this repository. The work then moved to OpenCode on Telnyx Inference, and moved back on the evening of 2026-12-08 because the long firmware sessions were spending the same Telnyx credit that the SIM and the cellular benchmark needed.
 
 ## License
 

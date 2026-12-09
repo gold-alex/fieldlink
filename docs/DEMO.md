@@ -2,7 +2,7 @@
 
 Ten minutes, live, on the real device and the real SIM. Each step says what to do, what should appear, and what it demonstrates. Steps 1 to 7 are the required demo; 8 and 9 are there if time allows.
 
-> **TODO(author):** rehearse this end to end on the deployed backend and adjust the timings. Anything marked "expect" below is what the code is built to do and what the local backend does; confirm each on the platform before relying on it in front of people.
+> **Not yet rehearsed end to end over the SIM.** Each "expect" below is what the code is built to do, and what the deployed backend did with the board on Wi-Fi and under the simulator. Step 5 depends on the phone (see the note there) and is the one to try first.
 
 ## Before the call
 
@@ -93,8 +93,6 @@ esp32-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
 > SIM state changes are asynchronous. If `standby` takes longer than a minute to take effect, narrate it rather than wait: show `diagnose` reporting the SIM status moving.
 
 ## 7. The thing that broke (1 min)
-
-> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
 
 **Show:** the two log lines from [FIELD-NOTES.md](FIELD-NOTES.md), "The thing that broke": the certificate error, and the `tls_failed_heap` line whose last number is 20.
 
