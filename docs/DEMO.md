@@ -35,7 +35,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 **Do (T3):** `./fieldlink state esp32-01` to read the current `temp_c`, then `./fieldlink config temp_high_c=<current + 2> temp_clear_c=<current + 1>` (thresholds just above the ambient reading). Warm the BME280 by holding the board between two fingers.
 
-**Expect:** within one interval, T1 shows `alerts=["temp_high"]`; the dashboard badge turns to `alert: temp high`; Recent events shows `alert raised: temp high`. Let go and the sensor cools: `alert cleared`.
+**Expect:** after three consecutive readings above the threshold (three intervals, so about 15 s at a 5 s interval, plus the time the sensor takes to warm), T1's `sent` line carries `"alerts": ["over_temp"]`; the dashboard badge turns to `alert: over temp`; Recent events shows `alert raised: over temp`. Let go: after three readings at or below `temp_clear_c`, `alert cleared: over temp`.
 
 **Say:** the alert state lives in the device's actor, is evaluated per reading in sequence order, and is returned to the device in the ingest response. There is no `power_lost` alert for this device: it does not report `on_mains`.
 

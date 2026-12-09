@@ -2,19 +2,21 @@
 
 A starter kit for cellular telemetry on Telnyx: a device behind a Telnyx SIM reports sensor readings to a backend that runs entirely on Telnyx Edge Compute, and an operator can tell within a minute whether a quiet device is a device problem, a backend problem or a SIM problem.
 
-It is my submission for the Telnyx "Connected Devices: IoT & Wireless" challenge. The use case is a field asset with battery backup (a pump controller, a generator, a cold room): it reports temperature, whether it is on mains power, battery charge and current draw.
+It is my submission for the Telnyx "Connected Devices: IoT & Wireless" challenge. The use case is an unattended room or enclosure that has to stay in range (a cold room, a pump house, a cabinet of electronics): an ESP32 with a BME280 reports temperature, humidity and pressure, and the backend raises an alert when the temperature stays above a threshold.
 
 ```
- sensor ─▶ device agent ─▶ iPhone hotspot ─▶ Telnyx mobile core ─▶ telemetry-ingest ─▶ Device actor
-           (Python,        (Telnyx eSIM,                           (Edge Function,     (one per device:
-            outbox on       APN data00.telnyx)                      HMAC auth,          dedupe, window,
-            disk)                                                   validation)         alerts, watchdog)
+ BME280 ─▶ ESP32 ───────▶ iPhone hotspot ─▶ Telnyx mobile core ─▶ telemetry-ingest ─▶ Device actor
+           (MicroPython,   (Telnyx eSIM,                           (Edge Function,     (one per device:
+            outbox in       APN data00.telnyx)                      HMAC auth,          dedupe, window,
+            flash)                                                  validation)         alerts, watchdog)
                                                                           │                    ▲
                                                                           ▼                    │ shared actor
                                                                     Telnyx KV            fleet-api ─▶ Telnyx Wireless API
                                                                     (registry, config,   (dashboard, metrics, diagnose,
                                                                      SIM status cache)    SIM enable / disable / standby)
 ```
+
+There are two device implementations that speak the same protocol. The **ESP32 firmware** (`device/esp32`, MicroPython) is the demo device. The **laptop agent** (`device/fieldlink`, CPython, no dependencies) runs on a Mac or a Linux board, counts every byte it puts on the wire, and is the instrument the benchmark uses; it also carries the simulator and the admin CLI.
 
 ## Status
 
@@ -33,7 +35,7 @@ What has been verified, and where:
 | Ingest handles duplicates, out-of-order, bursts and malformed input | 165 backend tests; 12 simulator scenarios (82 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 306 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 15 scenarios, 94 checks, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
-| Telemetry travels over the Telnyx SIM | `--require-cellular` route guard, SIM data counter and live data session | TODO(author) |
+| Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
 
 ## Try it in five minutes, with no hardware and no account
@@ -87,10 +89,11 @@ Both commands work unchanged against a deployed backend: point the three variabl
 | | | As run |
 |---|---|---|
 | Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI | |
-| SIM | A Telnyx eSIM: Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit so a mistake cannot run up a bill | TODO(author): data limit in MB |
-| Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (`--cellular-gateway <its LAN address>`) | TODO(author): iPhone model, iOS version, modem firmware (Settings → General → About) |
-| Device and sensor | A Mac laptop. Its battery controller is the sensor: pack temperature, current draw, voltage, charge and charger contact, read with `ioreg`. A Linux board such as a Raspberry Pi works with the `linux_sysfs` driver | TODO(author): Mac model, macOS version |
-| Link between them | USB cable (recommended: both radios' Wi-Fi can then be off) or the hotspot's Wi-Fi | TODO(author) |
+| SIM | A Telnyx eSIM: Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit so a mistake cannot run up a bill | eSIM in a SIM card group limited to 512 MB |
+| Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (set `expected_gateway` on the board, or `--cellular-gateway` on the laptop agent, to its LAN address) | TODO(author): iPhone model, iOS version, modem firmware (Settings → General → About) |
+| Device and sensor | An ESP32 dev board with a BME280 (temperature, humidity, pressure) on I2C, running MicroPython. Four jumper wires, no soldering | Inland ESP32 dev board (ESP32-D0WD-V3), MicroPython v1.29.0 `ESP32_GENERIC`, BME280 at I2C address `0x77` |
+| Link between them | The hotspot's Wi-Fi. The ESP32 radio is 2.4 GHz only, so the phone needs "Maximize Compatibility" on | TODO(author) |
+| Laptop | Flashes the board, runs the admin CLI and the dashboard, and runs the benchmark (tethered to the phone by USB for that). It is not in the telemetry path of the demo | TODO(author): model, OS version |
 | Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ | |
 
 **About using a phone as the router.** The brief asks for a dev board with a modem or a cellular router with a sensor behind it, and lists a phone as a fallback. I asked, and was approved to use an iPhone as the router. The shape is the one the brief wants (a sensor device behind a cellular gateway, with device code that knows nothing about the modem), but a phone hides things a real modem would show: there are no AT commands, the radio technology cannot be chosen (an iPhone does not do LTE-M or NB-IoT, so there is no PSM or eDRX to measure), signal strength can only be read off Field Test Mode by eye, and the router sends traffic of its own over the same SIM. Where the modem cannot be asked, this kit asks the network: `./fieldlink sim-sessions <device>` prints the radio technology, serving network and APN that Telnyx recorded for the SIM.
@@ -102,9 +105,9 @@ Both commands work unchanged against a deployed backend: point the three variabl
 3. Same screen → Cellular Data Network → set the APN to `data00.telnyx` under **Cellular Data** and leave the other fields empty. Set the same APN under **Personal Hotspot** on that screen: iOS does not offer Personal Hotspot on a line that has no hotspot APN. If there is still no data, restart the phone; Telnyx's own APN guide says some devices need it.
 4. Settings → Cellular → Cellular Data → choose the Telnyx line, and turn **Allow Cellular Data Switching off**. With it on, the phone quietly uses your everyday line whenever the Telnyx line has no data, and the telemetry leaves over the wrong SIM without anything on the laptop changing.
 5. On the Telnyx line, set Data Mode to **Low Data Mode**. The phone sends its own traffic over the same SIM, and this keeps it small.
-6. Turn **Wi-Fi off on the phone**. (Personal Hotspot only ever shares the cellular connection, never the phone's Wi-Fi, so this is for the record and for the brief, which asks for Wi-Fi off.)
-7. Settings → Personal Hotspot → Allow Others to Join. If iOS offers to turn Wi-Fi back on, decline: USB is enough.
-8. Connect the phone to the laptop with a cable and tap Trust. An "iPhone USB" service appears in System Settings → Network. Turn the laptop's **Wi-Fi off** and unplug Ethernet, so the phone is its only network. (Joining the hotspot over Wi-Fi works too; the phone's Wi-Fi then has to be on to host it.)
+6. Make sure the phone itself is **not joined to a Wi-Fi network** (forget the network or turn Auto-Join off for it). Personal Hotspot only ever shares the cellular connection, never the phone's Wi-Fi, so this is for the record and for the brief, which asks for Wi-Fi off; the Wi-Fi radio has to stay on to host the hotspot for the ESP32.
+7. Settings → Personal Hotspot → Allow Others to Join, and turn **Maximize Compatibility on** (the ESP32 is 2.4 GHz only). Settings → General → About → Name: plain ASCII, no apostrophe. iOS writes "Alex's iPhone" with a curly apostrophe, and that network name is one many ESP32 Wi-Fi stacks cannot join.
+8. Only for the laptop agent and the benchmark: connect the phone to the laptop with a cable and tap Trust. An "iPhone USB" service appears in System Settings → Network. Turn the laptop's **Wi-Fi off** and unplug Ethernet, so the phone is its only network.
 
 > **TODO(author):** note here anything that differed on your iPhone model and iOS version (step 3 in particular: I have not seen Telnyx document the Personal Hotspot APN), and move the full account to [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
 
@@ -130,43 +133,56 @@ The script is idempotent and prints each step: it creates the KV namespace, two 
 curl -s "$INGEST_URL/health"      # -> ok
 ```
 
-### 3. Register the device and send (about 2 minutes)
+### 3. Register the device and send (about 5 minutes)
+
+Wire the BME280 to the board (VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21) and flash MicroPython v1.29.0 (`ESP32_GENERIC`) if the board does not run it yet. Then:
+
+```bash
+./fieldlink provision esp32-01 --sim <sim_card_id>     # registers the device, maps it to its SIM, prints its secret once
+cp device/esp32/config.example.json device/esp32/config.json
+```
+
+Fill in `config.json` (it is git-ignored): the hotspot's name and password, `https://<ingest host>/v1/telemetry`, the device id and the secret just printed. Save the root certificate the ingest host chains to as `device/esp32/ca.pem` (details under "ESP32 + BME280 device" below; TLS verification is mandatory). Then copy everything to the board and check it:
+
+```bash
+scripts/esp32-deploy.sh
+device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"    # 7 PASS lines, no network needed
+device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl                       # the board restarts and starts reporting
+```
+
+The board logs one JSON object per line. These lines are from this board against the deployed ingest function, **over lab Wi-Fi with its gateway guard set to that network** (the cellular run is recorded in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md)); the clock reads 2000-01-01 until NTP answers:
+
+```
+{"evt": "wifi_joined", "ip": "10.0.0.176", "gateway": "10.0.0.1", "rssi": -64, "ts": "2000-01-01T00:00:07Z", ...}
+{"evt": "heap_pinned", "py_heap_grew": 30724, "idf_free": 53400, "idf_largest": 51200, ...}
+{"evt": "agent_start", "device_id": "esp32-01", "sensor": "BME280 on I2C 0x77", "tls": true, "expected_gateway": "10.0.0.1", "next_seq": 494, "epoch": 1796780412, "interval_s": 15.0, ...}
+{"evt": "ntp_synced", "attempt": 1, "unix_s": 1796784509, "ts": "2026-12-09T02:48:29Z", ...}
+{"evt": "sent", "status": 200, "n": 1, "seq_min": 494, "seq_max": 494, "accepted": 1, "duplicate": 0, "pending": 0, "rtt_ms": 2423, "wire_up": 439, "wire_down": 38, "ts": "2026-12-09T02:48:31Z", ...}
+```
+
+Open the dashboard URL from `.env`, paste the admin token, and the device is there with its temperature, humidity and pressure. To see a state change, set the alert threshold just above the room (`./fieldlink state esp32-01` shows the current `temp_c`; `./fieldlink config temp_high_c=<that + 2> temp_clear_c=<that + 1>`) and hold the sensor between two fingers: `over_temp` is raised after three consecutive readings above the threshold and cleared after three at or below `temp_clear_c`. [docs/DEMO.md](docs/DEMO.md) is the full script.
+
+`scripts/esp32-wifi.sh` moves the board between networks (bench Wi-Fi and the hotspot) without a redeploy.
+
+**A laptop as the device instead.** The CPython agent needs no board: on a Mac its sensor is the battery controller (pack temperature, charger contact, charge, current), on Linux the `linux_sysfs` driver. Tether the laptop to the phone by USB, then:
 
 ```bash
 ./fieldlink provision mbp-field-01 --sim <sim_card_id> >> .env
 ./fieldlink doctor --require-cellular
-```
-
-```
-[ ok ] sensor       macOS AppleSmartBattery (...) -> {"temp_c": 30.77, "on_mains": false, "battery_pct": 90.0, "current_ma": -496, "voltage_mv": 12238}
-[ ok ] route        gateway 172.20.10.1 via en0 (matches the cellular router)
-[ ok ] device id    mbp-field-01
-[ ok ] secret       DEVICE_SECRET has the right format (64 hex). Whether it is the right secret shows on the first send: a wrong one gets 401
-[ ok ] backend      GET https://telemetry-ingest-.../health -> 200 in ... ms (TLSv1.3, ... B up / ... B down on the wire)
-```
-
-If `backend` fails with `CERTIFICATE_VERIFY_FAILED` on a Python installed from python.org, run the `Install Certificates.command` that ships in its Applications folder; Homebrew and system Pythons do not need it. With `--require-cellular`, `doctor` does not contact the backend at all when the route check fails.
-
-```bash
 ./fieldlink run --require-cellular
 ```
 
-```
-21:26:03 INFO  agent_start    device_id=mbp-field-01 sensor=macOS AppleSmartBattery (...) interval_s=10 mode=keepalive require_cellular=True route=gateway 172.20.10.1 via en0 ...
-21:26:03 INFO  sent           n=1 seq_min=0 seq_max=0 pending=0 accepted=1 duplicate=0 temp_c=30.64 on_mains=True status=200 rtt_ms=... wire_up=... wire_down=... new_conn=True
-```
-
-Open the dashboard URL from `.env`, paste the admin token, and the device is there. Pull the charger out: `power_lost` is raised on the next reading.
+`doctor` checks the sensor, the route, the credentials and the backend in that order, and with `--require-cellular` does not contact the backend at all when the route check fails. If `backend` fails with `CERTIFICATE_VERIFY_FAILED` on a Python installed from python.org, run the `Install Certificates.command` that ships in its Applications folder; Homebrew and system Pythons do not need it. This agent is what [BENCHMARK.md](BENCHMARK.md) measures with.
 
 ### How you know it really went over cellular
 
 Two independent checks and one manual condition, because "it works" does not prove which path it took:
 
-1. **On the device:** `--require-cellular` reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`172.20.10.1` on every iPhone; `--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way. The default route only speaks for IPv4 and for the instant it was read, so with the guard on the agent also resolves IPv4 addresses only (macOS keeps a separate IPv6 default route, which can still point at home Wi-Fi) and checks every connection after opening it: its source address must be the one this machine holds on the link to the phone, or it is closed before any telemetry is written. A VPN or a reconnect in the middle of a request cannot carry a reading out another way.
-2. **On the phone:** Wi-Fi is off, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
+1. **On the device:** the ESP32 has one network interface and joins one network. Before every send its gateway guard compares that network's gateway with `expected_gateway` (`172.20.10.1` on every iPhone hotspot) and refuses to transmit on a mismatch: readings queue in flash and the log says `path_blocked`. The laptop agent has more ways to go wrong, so its `--require-cellular` does more: it reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way. The default route only speaks for IPv4 and for the instant it was read, so with the guard on the agent also resolves IPv4 addresses only (macOS keeps a separate IPv6 default route, which can still point at home Wi-Fi) and checks every connection after opening it: its source address must be the one this machine holds on the link to the phone, or it is closed before any telemetry is written. A VPN or a reconnect in the middle of a request cannot carry a reading out another way.
+2. **On the phone:** it is joined to no Wi-Fi network, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
 3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
-The route check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
+The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
 
 ## Telemetry schema
 
@@ -175,13 +191,12 @@ The route check proves only the first hop, which is why the SIM-side check exist
 ```json
 {
   "v": 1,
-  "device_id": "mbp-field-01",
-  "epoch": 1796703963,
-  "sent_ts": 1796703970950,
+  "device_id": "esp32-01",
+  "epoch": 1796780412,
+  "sent_ts": 1796791020950,
   "acks": ["3f9c1a2b7d10"],
   "readings": [
-    { "seq": 41, "ts": 1796703970000, "temp_c": 30.64, "on_mains": false,
-      "battery_pct": 90.0, "current_ma": -496, "voltage_mv": 12238 }
+    { "seq": 928, "ts": 1796791020000, "temp_c": 20.71, "humidity_pct": 36.6, "pressure_hpa": 836.7 }
   ]
 }
 ```
@@ -197,7 +212,7 @@ The route check proves only the first hop, which is why the SIM-side check exist
 | `readings[].on_mains` | no | `true` while external power is present; omitted by devices with no mains/battery sensor. |
 | `readings[].humidity_pct` | no | Relative humidity in percent, 0 to 100 (BME280 or similar). |
 | `readings[].pressure_hpa` | no | Barometric pressure in hPa, 300 to 1100 (BME280 or similar). |
-| `readings[].battery_pct`, `current_ma`, `voltage_mv` | no | Battery charge, pack current (negative while discharging), pack voltage. |
+| `readings[].battery_pct`, `current_ma`, `voltage_mv` | no | Battery charge, pack current (negative while discharging), pack voltage (sent by the laptop agent). |
 | `epoch` | no (0) | Identifies one run of the `seq` counter. A device that loses its counter starts a new, larger epoch. |
 | `sent_ts` | no | Device clock at send time. Lets the backend measure the device's clock error and tell an old reading from a wrong clock. |
 | `acks` | no | Ids of downlink commands the device has applied. |
@@ -332,19 +347,19 @@ The "within a minute" part comes from the actor's own alarm. Every reading re-ar
 When the device *is* reporting but its mapped SIM carries no data, the diagnosis says so too: that is telemetry arriving over the wrong network.
 
 ```
-mbp-field-01: HEALTHY  (layer: none, confidence: high)
+esp32-01: HEALTHY  (layer: none, confidence: high)
   Device is reporting on schedule.
 
-  [ok ] device.last_seen         last reading 13s ago; offline threshold is 35s
-  [ok ] ingest.canary            signed probe accepted end to end in 2 ms
-  [BAD] sim.status               standby
-  [BAD] sim.live_data_session    disconnected on PLMN 310-260
-  [ok ] sim.data_usage           1.25 MB of 100.00 MB (1.3%, limit from sim)
-  warning: alert active: power_lost
-  warning: readings are arriving while the mapped SIM is 'standby': they are travelling over another network, the registry maps the wrong sim_card_id, or the SIM state has not caught up yet
+  [ok ] device.last_seen         last reading 5s ago; offline threshold is 35s
+  [ok ] ingest.canary            signed probe accepted end to end in 1219 ms
+  [ok ] registry.device          enabled, key k1 generation 1
+  [ok ] sim.status               enabled (Ready to connect to networks and consume data.)
+  [BAD] sim.live_data_session    disconnected
+  [ok ] sim.data_usage           0.00 MB of 512.00 MB (0%, limit from group)
+  warning: readings are arriving while the mapped SIM is enabled with no data session: they are travelling over another network, the registry maps the wrong sim_card_id, or the SIM state has not caught up yet
 ```
 
-(Output from the local backend, whose SIM is a stand-in. [docs/DEMO.md](docs/DEMO.md) runs the same commands against the real SIM.)
+(Output from the deployed backend on 2026-12-09, reading the real SIM through the Wireless API binding, while the board was on lab Wi-Fi and the eSIM had not attached yet. The warning is correct: those readings were not travelling over the SIM. [docs/DEMO.md](docs/DEMO.md) runs the same command during the cellular run.)
 
 ## Beyond the requirements
 
@@ -358,7 +373,7 @@ mbp-field-01: HEALTHY  (layer: none, confidence: high)
 
 ## ESP32 + BME280 device
 
-The second device port is an Inland ESP32 dev board (ESP32-D0WD-V3, MicroPython v1.29.0, `ESP32_GENERIC` build) with a BME280 on I2C, running the firmware in `device/esp32/`. It sends the same telemetry.v1 envelopes with the same TLM1 signatures as the CPython agent: same outbox discipline (seq monotonic across reboots in NVS, readings queued in `outbox.txt` while offline, oldest first, removed only when the reply accounts for them), same backoff, readings kept on 401/403, `stale_epoch` handled by moving past the epoch the backend names, and downlink commands applied once and acked. Everything that is pure logic — signing, envelope, reply handling, config, the HTTP/1.1 parser, the sampling/sending schedule — lives in `flcore.py` and `flapp.py`, which run under CPython too, so `pytest` covers them in CI without hardware (`device/tests/test_flcore.py`, `test_flapp.py`, and the power-cut fault-injection suite `test_storage_faults.py` against the real `storage.py`). `main.py` is board wiring only; `bme280.py` ports the Bosch datasheet integer compensation and is tested against the datasheet's worked example.
+The demo device is an Inland ESP32 dev board (ESP32-D0WD-V3, MicroPython v1.29.0, `ESP32_GENERIC` build) with a BME280 on I2C, running the firmware in `device/esp32/`. It sends the same telemetry.v1 envelopes with the same TLM1 signatures as the CPython agent: same outbox discipline (seq monotonic across reboots in NVS, readings queued in `outbox.txt` while offline, oldest first, removed only when the reply accounts for them), same backoff, readings kept on 401/403, `stale_epoch` handled by moving past the epoch the backend names, and downlink commands applied once and acked. Everything that is pure logic — signing, envelope, reply handling, config, the HTTP/1.1 parser, the sampling/sending schedule — lives in `flcore.py` and `flapp.py`, which run under CPython too, so `pytest` covers them in CI without hardware (`device/tests/test_flcore.py`, `test_flapp.py`, and the power-cut fault-injection suite `test_storage_faults.py` against the real `storage.py`). `flmain.py` is board wiring only and `main.py` a stub that starts it; `bme280.py` ports the Bosch datasheet integer compensation and is tested against the datasheet's worked example.
 
 **Wiring (BME280 module, I2C at 3.3 V only):** VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21. The module answers at address `0x77` (chip id at register `0xD0` must read `0x60`; `0x58` means the part is actually a BMP280 and has no humidity — the firmware refuses it either way). The ESP32 radio is 2.4 GHz only; for an iPhone hotspot turn on "Maximize Compatibility" and rename the phone to plain ASCII.
 
@@ -432,10 +447,10 @@ edge/
   local/           in-memory actor runtime, KV and SIM API; `npm run dev`
   test/            vitest suites
 device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor drivers, simulator, benchmark harness
-device/esp32/      ESP32+BME280 MicroPython port: flcore/flapp (portable logic), storage, bme280, main wiring, selftest
+device/esp32/      ESP32+BME280 MicroPython firmware: flcore/flapp (portable logic), storage, bme280, flmain (board wiring), selftest
 device/tests/      pytest suites for the agent and the firmware (firmware covered under CPython, no hardware)
 bench/             plan.json and results/ (raw per-request data, committed)
-scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), e2e-local.sh, check-repo.sh
+scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), esp32-deploy.sh, esp32-wifi.sh, e2e-local.sh, check-repo.sh
 docs/              DEMO.md, ARCHITECTURE.md, FIELD-NOTES.md
 ```
 
@@ -463,6 +478,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
 - **One region, one SIM, one device.** Nothing here has been run as a fleet.
+- **The ESP32 has little memory to spare for TLS.** About 10 kB of system heap is free during a handshake (see "Memory budget"). In the first two hours of a run over lab Wi-Fi, 4 of 439 handshakes failed certificate verification on the board and succeeded on the retry one to three seconds later, with no reading lost; the cause has not been established.
 
 ## AI tooling
 
