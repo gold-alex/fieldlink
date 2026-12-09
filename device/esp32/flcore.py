@@ -36,6 +36,7 @@ MAX_ACKS = 32
 MAX_EPOCH = 4294967295
 
 DEFAULT_BATCH_MAX = 50
+BATCH_REGROW_AFTER = 20  # successes at a reduced batch size before a larger one is tried again
 #: 12 hours of backlog at the default 10 s cadence (~250 KB worst case on a
 #: board with about 160 KB of heap: lines are streamed, never loaded whole).
 DEFAULT_MAX_OUTBOX = 4320
@@ -285,6 +286,14 @@ class Core:
         self._rejects = []  # full lines dead-lettered in a row, revivable on a systemic 400
         self._systemic_reject = False
         self._isolate = 0
+        # Largest batch to try next. Halved when a request with several readings fails after
+        # the connection was up, so a path or a board that cannot get a large request through
+        # still drains its backlog in smaller pieces. Doubled back only after BATCH_REGROW_AFTER
+        # requests in a row have been answered with a 200 (any other outcome starts the count
+        # again): on the board one failed large request held the uplink for 200 s, so the size
+        # that failed is not retried at once.
+        self._batch_cap = self.batch_max
+        self._batch_oks = 0
         self._seq_reconciled = False
 
     # -- sequence / epoch ------------------------------------------------------
@@ -393,13 +402,16 @@ class Core:
             dropped_now = overflow
         return vals, dropped_now
 
-    def build_body(self, device_id, sent_ts, max_bytes=MAX_BODY_BYTES):
+    def build_body(self, device_id, sent_ts, max_bytes=MAX_BODY_BYTES, max_readings=None):
         """(body, seqs, lines, acks, latest) for the oldest pending readings.
 
         A batch is at most batch_max readings and never exceeds max_bytes on
         the wire. Isolation mode (after a 400 against a batch) forces one
         reading per request so the bad one can be found."""
-        limit = 1 if self._isolate > 0 else self.batch_max
+        limit = 1 if self._isolate > 0 else min(self.batch_max, self._batch_cap)
+        if max_readings is not None:
+            # The caller's memory budget for this request; never below one reading.
+            limit = max(1, min(limit, max_readings))
         acks = self._get_list("acks")[:MAX_ACKS]
         seqs, lines, fragments = [], [], []
         latest = None
@@ -429,11 +441,15 @@ class Core:
 
     # -- reply handling ---------------------------------------------------------
 
-    def on_reply(self, status, reply, seqs, lines, acks, transport_error=None, now_unix_s=0):
+    def on_reply(
+        self, status, reply, seqs, lines, acks, transport_error=None, now_unix_s=0, transport_stage=None
+    ):
         """Apply an ingest reply (or a transport failure) to the outbox.
         Returns (outcome, delay_s, events): outcome is one of sent | rejected |
         retry | auth, as agent.flush returns; delay_s/None means send again as
-        soon as possible."""
+        soon as possible. transport_stage names where a transport failure
+        happened (dns | connect | tls | io); only "io", a failure with the
+        connection up, says anything about the size of the request."""
         kind = classify_reply(status, reply)
         common = {
             "n": len(seqs),
@@ -443,6 +459,7 @@ class Core:
         }
         if kind == "ok":
             return self._on_ok(reply, seqs, acks, common)
+        self._batch_oks = 0  # "in a row" means in a row
         if kind == "stale_epoch":
             return self._on_stale_epoch(reply, common, now_unix_s)
         if kind == "client_error":
@@ -466,6 +483,10 @@ class Core:
         delay = backoff_delay(self._failures, BACKOFF_BASE_S, BACKOFF_CAP_S, self._rand, floor=retry_after)
         fields = {"error": transport_error, "retry_in_s": round(delay, 1)}
         fields.update(common)
+        if transport_stage == "io" and len(seqs) > 1:
+            self._batch_cap = max(1, len(seqs) // 2)
+            self._batch_oks = 0
+            fields["next_batch_max"] = self._batch_cap
         if status:
             fields["status"] = status
             fields["error"] = (reply or {}).get("error") if isinstance(reply, dict) else fields["error"]
@@ -474,6 +495,11 @@ class Core:
 
     def _on_ok(self, reply, seqs, acks, common):
         self._failures = self._auth_failures = 0
+        if self._batch_cap < self.batch_max:
+            self._batch_oks += 1
+            if self._batch_oks >= BATCH_REGROW_AFTER:
+                self._batch_cap = min(self.batch_max, self._batch_cap * 2)
+                self._batch_oks = 0
         self._rejects = []
         self._reject_failures = 0
         self._systemic_reject = False

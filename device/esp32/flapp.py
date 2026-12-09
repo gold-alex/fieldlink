@@ -31,7 +31,11 @@ import flcore
 CONFIG_PATH = "config.json"
 WIFI_RETRY_S = 10
 BLOCKED_RETRY_S = 5
-MAX_HELD = 512  # readings sampled before the clock is first set
+# Readings sampled before the clock is first set wait in RAM. Each costs roughly 200 bytes of
+# Python heap on the board (48 of them about 10 kB), and the heap has about 20 kB to spare once a
+# TLS session is open, so the cap is what fits rather than what would be nice: eight minutes at a
+# 10 s interval. They are in RAM only: a restart before the first clock sync loses them.
+MAX_HELD = 48
 MAX_HEAD_BYTES = 16 * 1024
 MAX_REPLY_BYTES = 16 * 1024
 
@@ -195,6 +199,59 @@ class CaChooser:
         self.fails = 0
         self.i = (self.i + 1) % len(self.files)
         return self.files[self.i]
+
+
+# What a request costs the Python heap on the board, measured on the ESP32 (MicroPython v1.29.0):
+# an open TLS session and its Python-side objects ~6.7 kB, and each reading in the batch ~400 B
+# while the body is built and sent (a 20-reading batch: ~8 kB).
+BATCH_HEAP_RESERVE = 10 * 1024
+BATCH_HEAP_PER_READING = 400
+
+
+def batch_limit_for(free_bytes):
+    """How many readings the next request may carry, given how much of the Python heap is free
+    without growing it. On the board a Python heap that has to grow takes its memory from the
+    network stack and TLS, for good; a smaller request costs one more round trip instead."""
+    return max(1, (free_bytes - BATCH_HEAP_RESERVE) // BATCH_HEAP_PER_READING)
+
+
+class HeapGuard:
+    """Decides when a board that keeps failing to send has to restart itself.
+
+    A TLS handshake needs ``need`` bytes of system heap. If requests keep failing, and every one
+    of them began with less than that free while nothing of ours was open, retrying cannot work:
+    whatever holds the memory (the Python heap having grown again, a leak, fragmentation) gives
+    it back only at a restart. The outbox, ``seq`` and ``epoch`` are in flash, so a restart loses
+    nothing that was queued (readings still held in RAM for a first clock sync are lost, as at
+    any restart). One request that began with enough memory, or one that got an
+    answer, clears the count: a short dip (the Wi-Fi driver's receive buffers come from the same
+    heap) is not a reason to restart. And never within ``min_uptime_s`` of the last start: a
+    board that is short of memory from the moment it boots is not cured by booting again, and
+    must not reset in a tight loop.
+    """
+
+    def __init__(self, need, after=3, min_uptime_s=120):
+        self.need = need
+        self.after = after
+        self.min_uptime_s = min_uptime_s
+        self.short = 0
+        self._low = False
+
+    def begin(self, free):
+        """Before a request, with nothing of ours open: how much system heap is free."""
+        self._low = free < self.need
+        if not self._low:
+            self.short = 0
+
+    def ok(self):
+        self.short = 0
+
+    def failed(self, uptime_s):
+        """A request failed once the connection was up. True means: restart now."""
+        if not self._low:
+            return False
+        self.short += 1
+        return self.short >= self.after and uptime_s >= self.min_uptime_s
 
 
 def request_head(path, host, auth, body_len):
@@ -371,6 +428,7 @@ class App:
         lock=None,
         start_thread=None,
         feed=None,
+        py_free=None,
     ):
         self.cfg = cfg
         self.log = log
@@ -384,6 +442,7 @@ class App:
         self._lock = lock or _NullLock()
         self._start_thread = start_thread
         self._feed = feed or (lambda: None)
+        self._py_free = py_free  # () -> bytes of Python heap free without growing it; None = no limit
         self._held = []
         self._held_dropped = 0
         self.stats = {
@@ -530,8 +589,11 @@ class App:
         if pending == 0:
             return "empty"
         sent_ts = self.clock.unix_ms() if self.clock.synced else None
+        limit = batch_limit_for(self._py_free()) if self._py_free is not None else None
         with self._lock:
-            body, seqs, lines, acks, _latest = self.core.build_body(self.cfg["device_id"], sent_ts)
+            body, seqs, lines, acks, _latest = self.core.build_body(
+                self.cfg["device_id"], sent_ts, max_readings=limit
+            )
         if not body:
             return "empty"
         self.stats["requests"] += 1
@@ -540,7 +602,7 @@ class App:
         except TransportError as e:
             with self._lock:
                 outcome, delay, events = self.core.on_reply(
-                    0, None, seqs, lines, acks, transport_error=str(e)
+                    0, None, seqs, lines, acks, transport_error=str(e), transport_stage=e.stage
                 )
             self._after(events, {"stage": e.stage})
             self._defer(delay)

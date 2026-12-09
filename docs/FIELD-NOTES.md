@@ -10,10 +10,10 @@ What actually happened getting a device onto the Telnyx network and reporting th
 |---|---|
 | Date | TODO(author) |
 | Router / modem | TODO(author): iPhone model, iOS version, modem firmware version (Settings → General → About) |
-| SIM | TODO(author): Telnyx eSIM, ICCID last 4, `sim_card_id`, SIM card group and its data limit |
-| Device | TODO(author): Mac model, macOS version |
-| Sensor | AppleSmartBattery via `ioreg` (pack temperature, current, voltage, charge, charger contact) |
-| Link between device and router | TODO(author): hotspot over USB or Wi-Fi |
+| SIM | Telnyx eSIM, ICCID ending 9877, `sim_card_id` `a69df3ec-bf17-4330-884d-57e5c3a03cde`, in SIM card group `4433d47b-0689-46b0-be32-43a80056a0a1` with a 512 MB data limit (the limit comes from the group) |
+| Device | Inland ESP32 dev board (ESP32-D0WD-V3, 4 MB flash), MicroPython v1.29.0, `ESP32_GENERIC` build, firmware from `device/esp32/` |
+| Sensor | Adafruit BME280 breakout on I2C at `0x77` (chip id `0x60`): temperature, humidity, pressure |
+| Link between device and router | TODO(author): confirm. The board can only use the hotspot's Wi-Fi (2.4 GHz, "Maximize Compatibility" on); the laptop was on USB for the benchmark |
 | Phone settings | TODO(author): confirm Data Roaming on, Allow Cellular Data Switching off, Low Data Mode on, Wi-Fi off |
 | APN | `data00.telnyx` |
 | Carrier attached to | TODO(author): PLMN / carrier name, from `./fieldlink sim-sessions <device>` |
@@ -37,20 +37,79 @@ Also state how other networks were ruled out (phone Wi-Fi off, Allow Cellular Da
 
 ## What failed
 
-TODO(author): each thing that did not work the first time. For each: the symptom, what you tried, what the cause was, how long it cost. The SIM's connectivity log (`./fieldlink sim-sessions <device>`, or the portal: SIM → Connectivity Logs) is worth quoting here: registrations with no data session point at roaming or the APN.
+> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
+
+Everything in this list happened before the SIM carried any traffic: on the bench, over lab Wi-Fi, against the deployed backend. Times are UTC on 2026-12-09 unless a date is given.
+
+1. **The first ESP32 firmware could not complete a TLS handshake at all** (2026-12-08). Symptom: `ENOMEM` during the handshake, with about 137 kB of system heap free at boot. Cause: importing the firmware as `.py` compiled it on the board (compiling `flcore.py` alone took 59 kB of system heap), and even precompiled, the agent outgrew the initial Python heap, which then doubled and left about 15 kB for TLS. Fix: precompile the modules with `mpy-cross`, and let the Python heap grow once, by a bounded amount, right after Wi-Fi joins. Commits `63dd775` (not working over TLS) to `44ee039` (reaches the live ingest).
+2. **Every `GET /v1/devices/<id>` answered 500 on the first deploy while ingest kept working** (2026-12-08). Cause: the platform's actor codec refuses an object graph with a repeated reference, and `Device.snapshot` returned the latest reading twice as one object. The local stand-ins accepted it. Fix and the test that now catches the class are in the note under "Platform behaviour to confirm". Commit `4ed1fa5`.
+3. **About 1 TLS handshake in 100 failed on the board** with "The certificate is not correctly signed by the trusted CA" (first seen 04:08, cause proven 05:32, fix confirmed by a soak ending 07:36). This is the story told under "The thing that broke".
+4. **My fix for item 3 stopped backlogs from draining** (05:54 to 06:35). Giving the Python heap only 12 kB was fine for single readings; a 20-reading batch then stalled for 201 s on every attempt. Found by forcing a backlog on purpose (the device disabled in the registry for four minutes) rather than only watching single readings go through. Also under "The thing that broke".
+5. **A CI run failed on a test that passed locally** (2026-12-08). Cause: the test's own TLS server counted bytes after sending them, so the client could read the reply and compare totals before the server had counted. Fix: count before sending. Commit `7ae7845`.
+6. **Running the simulator's watchdog scenario against the live backend marked the real device offline three times.** The scenario lowers the fleet-wide heartbeat setting for about a minute, and `esp32-01` was reporting every 15 s. The scenario now prints a warning, and the demo script says not to run it during a demo.
+7. **The first draft of the demo script named an alert that does not exist** (`temp_high`, raised "within one interval"). The alert is `over_temp` and it needs three consecutive readings. Caught by reading the script against the code before rehearsing it.
+
+TODO(author): add what did not work on the cellular side (eSIM activation, APN, hotspot, the board joining the phone), with the SIM's connectivity log where it helps.
 
 ## The thing that broke
 
-TODO(author): the debugging story for the demo. One real problem, told in order:
+> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
 
-- what you observed
-- what you first believed
-- what it actually was, and how you found out (the log line, the metric, the command)
-- what changed in the code or the docs as a result
+**What was observed.** In a two-hour run over lab Wi-Fi against the deployed ingest, the board delivered 435 readings in sequence, none lost and none repeated, but 4 of 439 TLS handshakes failed with:
+
+```
+"evt": "send_failed", "stage": "tls", "error": "handshake with telemetry-ingest-...: The certificate is not correctly signed by the trusted CA"
+```
+
+All four fell inside one 11-minute window, and each succeeded on the retry one to three seconds later.
+
+**What it looked like at first.** A certificate problem on the server side: a different chain served for a few minutes, or a rotation in progress. That was checked first and ruled out. A laptop made a verified handshake to the same host about every 5 s for 105 minutes; all 1,200 succeeded and the chain never changed, while the board failed four more times in the same window.
+
+**Second theory: the trust anchor is too expensive.** By then the firmware had been changed to log the system heap's low-water mark whenever a handshake fails (`849549c`), so the next failure would say more. The host's chain ends in a 4096-bit RSA root. Measured on the board, verifying up to that root took 50-56 kB of system heap at the peak of a handshake; trusting the 2048-bit intermediate that issued the server's certificate took 40-49 kB. The firmware was changed to trust the intermediate first and fall back to the root (`e665430`). The failures did not stop: 2 in the next 216 handshakes.
+
+**What it actually was.** Memory. Those two failures read:
+
+```
+{"evt": "tls_failed_heap", "idf": [..., [113840, 38920, 22528, 20]], "ts": "2026-12-09T05:32:46Z"}
+{"evt": "send_failed", "stage": "tls", "error": "... (-17040, 'MBEDTLS_ERR_RSA_PUBLIC_FAILED+MBEDTLS_ERR_MPI_ALLOC_FAILED')", ...}
+```
+
+The last number is the least free memory that heap has ever had: 20 bytes. mbedTLS ran out of memory inside an RSA signature check, and most of the time reports that the same way it reports a bad signature. The certificate was never wrong. The firmware itself had caused it: to stop MicroPython's Python heap from growing at a bad moment, it let that heap grow once at start, by 30 kB, and that 30 kB came out of what TLS needs. With a session open only 12.6 kB was left, and the Wi-Fi driver's receive buffers come from the same heap.
+
+**The fix that made it worse.** Cutting the 30 kB to 12 kB gave TLS room, and single readings went through. A forced backlog showed the cost: the first 20-reading batch never left. Each attempt stalled for 201 s and ended in `ETIMEDOUT`. Reproducing it with the heap figures printed around the request showed why. The Python heap, now too small for a 2 kB request, grew anyway, in the middle of the request, by taking the largest free block of system heap (26.9 kB). That left the network stack 4.3 kB, with no block larger than 1.9 kB. The usual check had not shown the Python heap was nearly full, because `gc.mem_free()` on this port includes the memory the heap could still grow into.
+
+**What changed in the repo.**
+
+- `device/esp32/flmain.py`: the one-time growth is 20 kB, chosen from measurements at both ends (18 kB of Python heap spare while a 20-reading batch is sent, 23 kB of system heap free with a session open). Requests are written without making a joined copy. The board restarts itself if requests keep failing while it is too short of memory for a handshake.
+- `device/esp32/flapp.py`, `flcore.py`: each batch is cut to what the Python heap can hold without growing; a batch that fails after the connection is up is retried at half the size.
+- `scripts/esp32-ca.py` and the `ca_fallback` setting: the board trusts the issuing intermediate first and the root second.
+- New log events (`tls_failed_heap`, `py_heap_regrew`, `heap_short_restart`) so the next person sees the cause in the log, not a certificate error.
+- Tests for each piece of logic, run under CPython in CI; the README's "Memory budget" has the measurements.
+
+**Did it work.** With the 20 kB setting the board made 702 handshakes in 58 minutes at a 5 s interval (06:38 to 07:36 UTC, lab Wi-Fi, deployed ingest): none failed and the board did not restart. The 30 kB setting had failed 6 in 655. Backlogs of 63 and 88 readings, forced by disabling the device in the registry, drained in order in 20-reading batches at about 1 s a request, and the backend showed no gap and nothing lost through all of it.
+
+TODO(author): the same behaviour over the SIM, once that has run.
+
+**What I would tell someone building on this board.** An error message from a constrained device names where it ran out, not why. Log the memory low-water mark next to every TLS failure from day one, and test the largest request the device can send, not only the usual one.
 
 ## Friction log
 
-TODO(author): notes for the Telnyx team, in the order you hit them. Docs that were unclear or wrong, CLI output that was hard to act on, defaults that surprised you, things that were pleasantly easy. Be specific: quote the page or the command.
+> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
+
+In the order they came up. Each is something seen on this account between 2026-12-07 and 2026-12-09.
+
+1. **`telnyx-edge ship` was pleasantly easy.** Both functions shipped from their manifests in 20 to 40 s, with the module graph bundled from `main`, imports from a shared directory included.
+2. **The actor codec is stricter than JSON, and the docs do not say so.** A return value containing the same object twice is refused with `CodecError: "failed to encode response: cannot encode circular reference at .window[N]"`, although nothing is circular. The error names the path, which made it quick to fix, but nothing local could have caught it: `JSON.stringify` and `structuredClone` both accept the shape.
+3. **Whether an actor can read KV is not stated.** The actor docs say `this.env` holds "your bindings" and show secrets being read, never KV. The WebSocket path in this repo had to be written to work either way and to log which it found (`config_src`).
+4. **`ws.send()` is not held for the storage commit.** The docs do say it ("`ws.send()` is immediate — and not held for durability"), but it means an acknowledgement over a WebSocket is weaker than an HTTP response from the same actor, and a device protocol has to be designed around that. A sentence saying so in the WebSocket guide would save the next person the discovery.
+5. **TLS session resumption is mostly not honoured on `*.telnyxcompute.com`.** Tickets are issued with a 600 s hint, but 1 of 8 attempts resumed on TLS 1.3 and 0 of 6 on TLS 1.2. For a metered device that reconnects for every report, the full handshake is most of the bytes. An idle keep-alive connection survived 60 s and was gone at 120 s.
+6. **The certificate chain is heavy for a microcontroller.** The leaf and its intermediate are RSA-2048 and the chain ends in RSA-4096. On an ESP32 a verified handshake peaked at 40-56 kB of heap depending on the trust anchor. An ECDSA chain would likely cost a small device much less; that was not measured.
+7. **`@telnyx/opencode` 0.1.5 does not enable the model the brief's examples use.** Kimi-K2.6 is the default and one of five enabled; `telnyx/moonshotai/Kimi-K3` had to be added in `~/.config/opencode/telnyx-models.json`.
+8. **`opencode run` sometimes stalled with no output.** Redirecting its stdin from `/dev/null` avoided it.
+9. **Inference spend is easy to underestimate.** Long Kimi-K3 sessions that iterated on the board cost about $6 each. The portal balance (`GET /v2/balance`) is close to real time and was the only reliable figure; an estimate from list prices and token counts ran about $5 high.
+10. **A SIM's data limit can come from its group, and the SIM object does not show it.** `data_limit` on the SIM was empty; the 512 MB limit was the SIM card group's. `ipv4` and the network fields are null until there is a session.
+
+TODO(author): add the cellular side in the same style: buying and activating the eSIM, the APN for Personal Hotspot (not found in the Telnyx docs), how long the data counter and the connectivity log take to show traffic.
 
 ## Platform behaviour to confirm
 
@@ -70,3 +129,5 @@ The backend was developed against in-memory stand-ins, then checked against the 
 - [x] NEW — TLS session resumption is mostly not honoured by the ingest endpoint. Checked on 2026-12-09 from a laptop on an ordinary internet connection (a property of the server side, not of the access network, but not yet repeated over the SIM). The endpoint issues TLS 1.3 session tickets with a 600 s lifetime hint, yet with OpenSSL 3.6 (`s_client -sess_out`, then `-sess_in` on new connections) 1 of 8 attempts resumed over TLS 1.3 and 0 of 6 over TLS 1.2. The benchmark harness saw the same in a dry run: 1 of 15 `resume` requests resumed, and the bytes received per request were the same as a full handshake (about 6.9 kB, the certificate chain). A plausible reading is several TLS terminators that do not share ticket keys; that is a guess. Consequence: `resume` is not a way to save data on this platform today, and the choice is between a full handshake per report and a kept-alive connection. The benchmark keeps the `resume` cell so the cellular run records it.
 - [x] NEW — the benchmark harness runs end to end against the deployed backend: a dry run of the full plan at 15 requests per cell (105 requests, all 200) on 2026-12-09, over an ordinary internet connection with `--allow-non-cellular`. The run is labelled NOT-CELLULAR, is not a result and is not in `bench/results/`.
 - [x] NEW — ESP32, two hours over lab Wi-Fi against the deployed ingest (2026-12-09): 435 readings accepted in sequence with no duplicate and none lost. 4 of 439 TLS handshakes failed on the board with "The certificate is not correctly signed by the trusted CA" and succeeded on the retry one to three seconds later; all four fell inside one 11-minute window. The chain served was the same on every one of 30 checks made from a laptop afterwards. Cause not established: about 10 kB of system heap is free during a handshake on this board, and mbedTLS reports a failed signature check the same way whatever made it fail, so memory is one candidate and a different chain served briefly is another.
+- [x] NEW — the cause of those handshake failures is memory, established on the board on 2026-12-09 (lab Wi-Fi, deployed ingest). The firmware now logs the system heap's low-water mark at a failed handshake: it read 20 bytes, and one failure surfaced as `MBEDTLS_ERR_RSA_PUBLIC_FAILED+MBEDTLS_ERR_MPI_ALLOC_FAILED` instead of the usual certificate message. A laptop made a verified handshake to the same host about every 5 s from 04:49 to 06:34 UTC and all 1,200 succeeded, while the board failed four times inside that window (05:02, 05:05, 05:31, 05:32), so the served chain was not the cause. Trusting the issuing intermediate instead of the root lowered a handshake's peak from 50-56 kB to 40-49 kB of system heap but did not stop the failures (2 of 216), because the firmware had given 30 kB of that heap to Python.
+- [x] NEW — MicroPython on the ESP32 grows the Python heap by taking the largest free block of system heap, and it will do that in the middle of a TLS request. Giving Python only 12 kB at start was fine for single readings; the first 20-reading batch (2,113 bytes) then made it grow by 26.9 kB with a session open, leaving 4.3 kB of system heap (largest block 1.9 kB). The socket write stalled for 201 s and failed with `ETIMEDOUT`, and every retry did the same. Reproduced on purpose with the heap figures printed around the request. The extra area was handed back once the request ended, so the board looked healthy between attempts. `gc.mem_free()` on this port includes the block it could still grow into, which is why the usual check did not show the Python heap was nearly full. The setting is now 20 kB with batches sized to the Python heap actually free; the README's "Memory budget" has the measurements.

@@ -32,8 +32,8 @@ What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 165 backend tests; 12 simulator scenarios (82 assertions) against the two function entry points | passing locally and in CI |
-| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 306 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 366 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
+| Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 15 scenarios, 94 checks, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
@@ -78,7 +78,7 @@ simulator run e3e7e8 against http://127.0.0.1:8787
       note  750 readings in 9 concurrent requests took 12 ms
     -> passed (7/7 checks)
   ...
-12 scenarios passed (82 checks)
+13 scenarios passed (117 checks)
 ```
 
 Both commands work unchanged against a deployed backend: point the three variables at it.
@@ -143,7 +143,7 @@ Wire the BME280 to the board (VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPI
 cp device/esp32/config.example.json device/esp32/config.json
 ```
 
-Fill in `config.json` (it is git-ignored): the hotspot's name and password, `https://<ingest host>/v1/telemetry`, the device id and the secret just printed. Save the root certificate the ingest host chains to as `device/esp32/ca.pem` (details under "ESP32 + BME280 device" below; TLS verification is mandatory). Then copy everything to the board and check it:
+Fill in `config.json` (it is git-ignored): the hotspot's name and password, `https://<ingest host>/v1/telemetry`, the device id and the secret just printed. Run `scripts/esp32-ca.py <ingest host>` to save the two CA certificates the board will trust (details under "ESP32 + BME280 device" below; TLS verification is mandatory). Then copy everything to the board and check it:
 
 ```bash
 scripts/esp32-deploy.sh
@@ -155,7 +155,7 @@ The board logs one JSON object per line. These lines are from this board against
 
 ```
 {"evt": "wifi_joined", "ip": "10.0.0.176", "gateway": "10.0.0.1", "rssi": -64, "ts": "2000-01-01T00:00:07Z", ...}
-{"evt": "heap_pinned", "py_heap_grew": 30724, "idf_free": 53400, "idf_largest": 51200, ...}
+{"evt": "heap_pinned", "py_heap_grew": 20484, "py_total": 75904, "idf_free": 63464, "idf_largest": 61440, ...}
 {"evt": "agent_start", "device_id": "esp32-01", "sensor": "BME280 on I2C 0x77", "tls": true, "expected_gateway": "10.0.0.1", "next_seq": 494, "epoch": 1796780412, "interval_s": 15.0, ...}
 {"evt": "ntp_synced", "attempt": 1, "unix_s": 1796784509, "ts": "2026-12-09T02:48:29Z", ...}
 {"evt": "sent", "status": 200, "n": 1, "seq_min": 494, "seq_max": 494, "accepted": 1, "duplicate": 0, "pending": 0, "rtt_ms": 2423, "wire_up": 439, "wire_down": 38, "ts": "2026-12-09T02:48:31Z", ...}
@@ -428,22 +428,16 @@ The demo device is an Inland ESP32 dev board (ESP32-D0WD-V3, MicroPython v1.29.0
 | `wifi_ssid` / `wifi_password` | the hotspot the board joins |
 | `ingest_url` | `https://<ingest host>/v1/telemetry` (plain `http://` only with `allow_insecure_http`, for the local dev backend) |
 | `device_id` / `device_kid` / `device_secret` | as registered and printed by `./fieldlink provision` |
-| `ca_file` | name of the CA file on the board for TLS verification (verification is mandatory: `ssl.CERT_REQUIRED`) |
+| `ca_file` | name of the CA file on the board that TLS verification trusts first (verification is mandatory: `ssl.CERT_REQUIRED`). Use the intermediate that issued the ingest host's certificate: it is the cheapest to verify against |
+| `ca_fallback` | optional second CA file, the root. After two certificate failures in a row the board switches to the other file and logs `ca_switch`, so a replaced intermediate costs a few retries, not the uplink |
 | `expected_gateway` | nothing is sent unless the Wi-Fi gateway is this address (default `172.20.10.1`, the iPhone hotspot's: the board's `gateway guard`, its version of `--require-cellular`) |
 | `interval_s` | sampling/reporting seconds, 1–3600, changeable later by `set_interval` downlink command |
 | `allow_insecure_http` | allow plain HTTP (local development only) |
 | `watchdog` | also enable the ESP32 watchdog timer (off by default) |
 
-**The CA file** for `ca_file` is the certificate of the CA that issued the ingest host's certificate. To identify it and fetch it:
+**The CA files.** `scripts/esp32-ca.py <ingest host>` makes a verified TLS connection from this computer (its own trust store decides; nothing is written if verification fails) and saves two certificates from the verified chain: the intermediate that issued the server's certificate as `device/esp32/ca-issuer.pem` (`ca_file`) and the root that chain ends in as `device/esp32/ca.pem` (`ca_fallback`). Both are git-ignored. Why two: on this board the memory a handshake needs depends on the trust anchor. Verifying up to a 4096-bit root took 50-56 kB of system heap in measurement, stopping at the 2048-bit intermediate 40-49 kB. The intermediate is cheap but the CA replaces it when it likes; the root is dear but stable. Verification is never skipped, whichever file is in use.
 
-```bash
-HOST=<ingest host>
-openssl s_client -connect "$HOST:443" -servername "$HOST" </dev/null 2>/dev/null | openssl x509 -noout -issuer
-# download that CA's certificate from the CA (for example Let's Encrypt's
-# chain pages or Amazon Trust Services) and save it as device/esp32/ca.pem
-```
-
-**Deploy and check.** `scripts/esp32-deploy.sh` validates the config (refusing `REPLACE_WITH_` placeholders, never printing a value) and copies the firmware, `config.json`, and the CA file (if present locally) to the board over USB (`ESP32_PORT` overrides `/dev/cu.usbserial-0001`). `main.py` starts the agent at boot. The self-test runs on the board and needs no network:
+**Deploy and check.** `scripts/esp32-deploy.sh` validates the config (refusing `REPLACE_WITH_` placeholders, never printing a value) and copies the firmware, `config.json`, and the CA files the config names to the board over USB (`ESP32_PORT` overrides `/dev/cu.usbserial-0001`). `main.py` starts the agent at boot. The self-test runs on the board and needs no network:
 
 ```bash
 device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"
@@ -453,11 +447,31 @@ device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"
 
 The self-test checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock conversion, envelope formatting of awkward floats (single precision must never leak `22.610001`), NVS round-trips, outbox persistence and settling, the reply/epoch/command paths, and takes one live BME280 reading; it prints one `PASS` line per check, uses its own NVS namespace and outbox file, and cleans both up.
 
-**Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `samples_missed`, `outbox_overflow`, `agent_stop`, and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
+**Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `heap_pinned`, `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `samples_missed`, `outbox_overflow`, `agent_stop`, the memory and TLS diagnostics `tls_heap_baseline`, `tls_failed_heap`, `tls_enomem`, `ca_switch`, `py_heap_regrew` and `heap_short_restart` (see "Memory budget"), and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
 
-**Limits, stated plainly.** The clock is unset until NTP answers: readings sampled before the first sync are held in RAM (up to 512, then oldest dropped) and stamped from ticks once the clock is set — they are lost if power drops before that first sync. Floats are single precision on this build; values are quantised to integers at enqueue so the wire text is exact. The root filesystem is littlefs2 (`vfs.mount()` prints `[(<VfsLfs2>, '/')]`); temp-file/rename and NVS ordering keep a power cut from losing an unsent reading (at worst the backend sees a duplicate). The epoch is a uint32 on the wire, stored two's-complement in NVS. TLS verification is mandatory and has not been weakened for these runs.
+**Limits, stated plainly.** The clock is unset until NTP answers: readings sampled before the first sync are held in RAM (up to 48, then oldest dropped) and stamped from ticks once the clock is set — they are lost if power drops before that first sync. Floats are single precision on this build; values are quantised to integers at enqueue so the wire text is exact. The root filesystem is littlefs2 (`vfs.mount()` prints `[(<VfsLfs2>, '/')]`); temp-file/rename and NVS ordering keep a power cut from losing an unsent reading (at worst the backend sees a duplicate). The epoch is a uint32 on the wire, stored two's-complement in NVS. TLS verification is mandatory and has not been weakened for these runs.
 
-**Memory budget.** System heap free is about 137 kB at boot, about 80 kB after Wi-Fi joins, about 54 kB after the pinned Python-heap growth of about 32 kB, and about 10 kB during a TLS handshake. The firmware modules are precompiled with `mpy-cross` because compiling `flcore.py` on the board alone takes 59 kB of system heap. Batches are 20 readings per request. The CA file is ISRG Root X1. This run was over lab Wi-Fi, not the cellular SIM.
+**Memory budget.** The board has two heaps, and the firmware's job is to keep them out of each other's way. The system heap (TLS, the network stack, Wi-Fi buffers) has about 137 kB free at boot and about 80 kB after Wi-Fi joins. The Python heap starts at about 57 kB and, left alone, grows by taking the largest free block of system heap, whenever it runs short. So after Wi-Fi joins, the firmware lets it grow once, by a bounded 20 kB, to 75.9 kB (`heap_pinned` logs the figures); 63.5 kB of system heap is left. All figures in this section were measured on the board against the deployed ingest function, over lab Wi-Fi.
+
+| | system heap | Python heap |
+|---|---|---|
+| One TLS handshake, peak | 40-49 kB (trusting the intermediate), 50-56 kB (up to the root) | |
+| A TLS session open, one reading being sent | 23 kB free, largest block 17-18 kB | 54.7 of 75.9 kB live |
+| A TLS session open, a 20-reading batch (2,113 bytes) being sent | 23 kB free | 57.9 of 75.9 kB live |
+
+Two earlier settings of that one number are how this was found. With 30 kB given to Python, 12.6 kB of system heap was free with a session open and about 1 handshake in 100 failed (4 of 439 trusting the root, 2 of 216 trusting the intermediate): mbedTLS ran out of memory inside an RSA signature check (`MBEDTLS_ERR_MPI_ALLOC_FAILED`; the heap's low-water mark read 20 bytes) and usually reported it as "The certificate is not correctly signed by the trusted CA". With 12 kB, single readings were fine but the first 20-reading batch made the Python heap grow a second time, by 26.9 kB, in the middle of a request: 4.3 kB of system heap was left (largest block 1.9 kB), the write could not proceed, and the request held the uplink for 201 s before failing with `ETIMEDOUT`. Sampling carried on throughout and no reading was lost, but nothing was delivered until the board was reflashed.
+
+With 20 kB: 702 handshakes in 58 minutes at a 5 s interval, none failed and the board did not restart (2026-12-09, lab Wi-Fi), against 6 failures in 655 handshakes with 30 kB. Backlogs of 63 and 88 readings, forced by disabling the device in the registry for a few minutes, drained in order in 20-reading batches at about 1 s a request.
+
+What keeps it from happening again, in the order it acts:
+
+1. **Sizing.** 20 kB leaves 18 kB of Python heap spare at the largest request and 10 kB more for TLS than the first setting did.
+2. **No copies.** The request head and body are written to the socket as they are; a joined, encoded copy of a 2 kB request is not made.
+3. **Batches sized to memory.** Before each request the firmware measures the Python heap that is free without growing, and cuts the batch to what fits (about 400 B per reading on top of a 10 kB reserve for the session). With the usual 25 kB free that is a full batch; with less it is a smaller request, never a larger heap.
+4. **Smaller after a failure.** A request with several readings that fails once the connection is up is retried at half the size (`send_failed` then carries `next_batch_max`), and the size doubles back only after 20 requests in a row have been answered with a 200.
+5. **Restart as the last resort.** If three requests in a row fail and each began with less than 40 kB of system heap free (the least a handshake was measured to need), retrying cannot work: the board logs `heap_short_restart` and resets (never within two minutes of its last start, so it cannot loop). The outbox, `seq` and `epoch` are in flash, so nothing queued is lost; only readings still held in RAM for a first clock sync go, as at any restart. The older reset after three out-of-memory handshakes in a row keeps the same two-minute limit. `py_heap_regrew` is logged whenever the Python heap is found larger than planned at the end of a request, measured before the connection is closed, because a heap that grew during a request is handed back soon after.
+
+The firmware modules are precompiled with `mpy-cross` because compiling `flcore.py` on the board alone takes 59 kB of system heap. Batches are at most 20 readings per request.
 
 > None of this has run over the cellular SIM yet. The board has run against the local backend and against the deployed ingest function with TLS verification on, both over lab Wi-Fi, so this section describes behaviour and how to reproduce it; it reports no cellular result.
 
@@ -506,11 +520,11 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 165 tests + bundle check
+npm run check                  # typecheck + 366 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
-ruff check . && python -m pytest          # 306 tests
+ruff check . && python -m pytest          # 465 tests
 
 scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```
@@ -521,10 +535,11 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 - **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the behaviour of the shared actor are only real on Telnyx. What has been checked without an account: the manifests and both entry points build with the real `telnyx-edge` bundler (`telnyx-edge dev --generate-only`), the built ingest bundle resolves its bindings through `@telnyx/edge-runtime`, and the SIM fields the code reads match the types in the `telnyx` SDK the binding returns.
 - **A phone is a noisy router.** The iPhone uses the same SIM for its own traffic, which makes SIM-side byte accounting harder than with a dedicated modem. BENCHMARK.md treats this as its main threat to validity.
+- **The MQTT path has not run on the platform.** `GET /v1/mqtt` is tested against the local actor runtime, where a WebSocket is modelled from the platform's documentation and the SDK source. Whether the actor can read KV directly (which decides how quickly a config change reaches an open connection: 15 seconds, or the life of the connection) is not settled by the documentation and is logged at run time. Neither the ESP32 firmware nor the laptop agent's normal send loop uses MQTT; only the simulator scenario does.
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
 - **One region, one SIM, one device.** Nothing here has been run as a fleet.
-- **The ESP32 has little memory to spare for TLS.** About 10 kB of system heap is free during a handshake (see "Memory budget"). In the first two hours of a run over lab Wi-Fi, 4 of 439 handshakes failed certificate verification on the board and succeeded on the retry one to three seconds later, with no reading lost; the cause has not been established.
+- **The ESP32 has little memory to spare for TLS.** A handshake takes 40-49 kB of the roughly 63 kB of system heap the firmware keeps for it, and the Wi-Fi driver's receive buffers come out of the same heap, so a handshake can still fail when the two coincide. Such a failure is retried one to three seconds later and no reading is lost. The memory budget above says what was measured and what the firmware does about it. The optional hardware watchdog (`watchdog`, 120 s) is off by default, so a request that stalls is bounded by the network stack's own timeout, which was 201 s the one time it was observed.
 
 ## AI tooling
 
@@ -532,8 +547,24 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 The default model in `opencode.json` is `telnyx/moonshotai/Kimi-K2.6`, one of the five the plugin enables out of the box at version 0.1.5. The brief's examples use `telnyx/moonshotai/Kimi-K3`; run `/telnyx` in the TUI to see what the account offers and change `model` to match what was actually used.
 
-> **TODO(author):** say plainly which parts of this project were built with which tools and models, and what that was like. Do not leave this section as it is.
-- **The MQTT path has not run on the platform.** `GET /v1/mqtt` is tested against the local actor runtime, where a WebSocket is modelled from the platform's documentation and the SDK source. Whether the actor can read KV directly (which decides how quickly a config change reaches an open connection: 15 seconds, or the life of the connection) is not settled by the documentation and is logged at run time. Neither the ESP32 firmware nor the laptop agent's normal send loop uses MQTT; only the simulator scenario does.
+> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
+
+This project was built with two AI coding tools, and the history shows which did what.
+
+| Commits | What | Built with |
+|---|---|---|
+| `bd956b9` to `3de7604` (2026-12-07) | The two Edge functions and the shared backend logic, the laptop agent, the simulator, the benchmark harness, the first docs, three audit rounds | Claude Code (Anthropic), before OpenCode was set up for this repo |
+| `e0573d6`, `4ed1fa5`, `63dd775`, `44ee039`, `c17f8c2` (2026-12-08) | The schema change for humidity and pressure, the first deploy to Edge Compute and the two fixes it needed, the ESP32 firmware and getting it through TLS, the demo script | OpenCode on Telnyx Inference through `@telnyx/opencode`: Kimi-K3 and Kimi-K2.6. Each commit message names the model. Claude Code wrote the briefs for these sessions, reviewed the output, ran the tests and took the measurements on the board |
+| `7ae7845` onward (2026-12-09) | The test race fix, the full simulator run on the deployed backend, the TLS memory diagnosis and fix on the ESP32, the MQTT-over-WebSocket path, the docs that go with them | Claude Code |
+
+What using Telnyx Inference through OpenCode was like, as observed:
+
+- Setup was two files and one login. The plugin at 0.1.5 defaults to Kimi-K2.6; Kimi-K3, which the brief's examples use, had to be enabled in `~/.config/opencode/telnyx-models.json`.
+- Both models wrote working backend and schema changes from a written brief. On the firmware, Kimi-K3's first version did not get through a TLS handshake (`63dd775` says so); Kimi-K2.6 got it working once it was given heap measurements taken on the board (`44ee039`).
+- Two practical problems: `opencode run` sometimes stalled silently (redirecting its stdin from `/dev/null` avoided it), and Kimi-K3 mistyped long absolute paths, which ended a run with a permission rejection. Briefs that use repo-relative paths avoided the second.
+- Long sessions that iterated on hardware cost about $6 of inference credit each.
+
+TODO(author): say why you switched tools when you did, and what you would do differently. Those two are yours to answer.
 
 ## License
 

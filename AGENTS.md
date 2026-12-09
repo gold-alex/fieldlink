@@ -9,7 +9,7 @@ first, then `docs/ARCHITECTURE.md`.
 | Path | What |
 |---|---|
 | `edge/ingest`, `edge/api` | The two Edge Compute functions (entry points and `telnyx.toml`) |
-| `edge/shared/src` | All backend logic: protocol, auth, device state, registry, diagnosis, dashboard |
+| `edge/shared/src` | All backend logic: protocol, auth, device state, registry, diagnosis, dashboard, and the MQTT-over-WebSocket path (`mqtt` codec, `mqtt-session`, `mqtt-upgrade`; `ingest-core` is the ingest logic both transports share) |
 | `edge/local`, `edge/test` | In-memory fakes, local dev server, tests (vitest) |
 | `device/fieldlink` | CPython device agent, simulator, benchmark harness, admin CLI (`./fieldlink`) |
 | `device/esp32` | MicroPython firmware for ESP32+BME280: `flcore`/`flapp` (portable logic, tested under CPython), `storage`, `bme280`, `flmain` (board wiring), `main` (boot stub), `selftest` |
@@ -61,6 +61,11 @@ Known constraints, confirmed against the flashed build (v1.29.0, ESP32_GENERIC):
 - **No `hmac` module** in the stock build. Build HMAC-SHA256 from `hashlib.sha256`.
 - **TLS.** Stock `ssl` does not verify the server certificate unless told to and given a CA.
   Verification must be on; unverified TLS is not acceptable for the real run.
+- **Memory.** Two heaps. The Python heap grows by taking the largest free block of the system
+  heap (TLS, lwIP, Wi-Fi), even mid-request; `gc.mem_free()` includes that block. A handshake
+  peaks at 40-49 kB of system heap. `flmain._pin_heap` lets Python grow once by 20 kB; do not
+  change that number without re-measuring both a single reading and a 20-reading batch on the
+  board (30 kB starved TLS, 12 kB stalled batches for 201 s). README "Memory budget" has the data.
 - **Persistence.** `seq` and `epoch` live in flash (`esp32.NVS` or a file). Mind write wear.
 - **BME280.** I2C address `0x76` or `0x77`; chip id register `0xD0` reads `0x60`. `0x58` means
   the part is a BMP280 (sold under the same name) and has no humidity. 3.3 V only. Default I2C

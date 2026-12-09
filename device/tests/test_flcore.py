@@ -457,6 +457,114 @@ def test_transient_backoff_grows_jittered_capped_and_success_resets():
     assert delay <= 1.0  # back at the base after a success
 
 
+def _try(core, fail_stage=None):
+    """One send attempt: returns the seqs it carried. fail_stage=None means a 200 for all of it."""
+    _, seqs, lines, acks, _ = core.build_body("d1", 1)
+    if fail_stage is None:
+        core.on_reply(200, {"ok": True, "accepted": len(seqs), "duplicate": 0}, seqs, lines, acks)
+    else:
+        _o, _d, events = core.on_reply(
+            0, None, seqs, lines, acks, transport_error="[Errno 116] ETIMEDOUT", transport_stage=fail_stage
+        )
+        assert events[0][1] == "send_failed"
+        if fail_stage == "io" and len(seqs) > 1:
+            assert events[0][2]["next_batch_max"] == max(1, len(seqs) // 2)
+        else:
+            assert "next_batch_max" not in events[0][2]
+    return seqs
+
+
+def test_a_large_request_that_fails_with_the_connection_up_is_retried_smaller():
+    # Seen on the board: a 20-reading request that could not leave was retried at full size
+    # for ever, so a backlog never drained. Each such failure now halves the next batch.
+    core = make_core(batch_max=20)
+    enqueue(core, 100)
+    assert len(_try(core, "io")) == 20
+    assert len(_try(core, "io")) == 10
+    assert len(_try(core, "io")) == 5
+    assert len(_try(core, "io")) == 2
+    assert len(_try(core, "io")) == 1
+    assert len(_try(core, "io")) == 1  # never below one reading
+    assert core.pending() == 100, "a failed request must not remove anything"
+    # The size that failed is not retried at once (on the board that cost 200 s a time): the
+    # batch doubles only after BATCH_REGROW_AFTER successes in a row at the smaller size.
+    again = flcore.BATCH_REGROW_AFTER
+    sent = []
+    sizes = []
+    while core.pending():
+        seqs = _try(core)
+        sizes.append(len(seqs))
+        sent += seqs
+    assert sizes[:again] == [1] * again
+    assert sizes[again : 2 * again] == [2] * again
+    assert sizes[2 * again] == 4
+    assert sent == list(range(100)), "oldest first, nothing skipped or repeated"
+
+
+def test_the_count_towards_a_larger_batch_means_in_a_row():
+    core = make_core(batch_max=20)
+    enqueue(core, 400)
+    assert len(_try(core, "io")) == 20
+    for _ in range(flcore.BATCH_REGROW_AFTER - 1):
+        assert len(_try(core)) == 10
+    # One short of the count, then two requests that got no 200: a failed handshake and a 503.
+    assert len(_try(core, "tls")) == 10
+    _, seqs, lines, acks, _ = core.build_body("d1", 1)
+    core.on_reply(503, {"ok": False, "error": "actor_unavailable"}, seqs, lines, acks)
+    assert len(_try(core)) == 10
+    assert len(_try(core)) == 10, "one success after a break is not twenty in a row"
+
+
+def test_a_memory_budget_can_lower_the_batch_but_never_raise_it():
+    # The board passes max_readings=37 or so when memory is plentiful. That must not undo a
+    # smaller limit set for another reason.
+    core = make_core(batch_max=20)
+    enqueue(core, 100)
+    _, seqs, _, _, _ = core.build_body("d1", 1, max_readings=37)
+    assert len(seqs) == 20, "the core's own maximum still applies"
+    _, seqs, _, _, _ = core.build_body("d1", 1, max_readings=7)
+    assert len(seqs) == 7
+    _, seqs, _, _, _ = core.build_body("d1", 1, max_readings=0)
+    assert len(seqs) == 1, "never below one reading"
+    # After a failed large request the halved size holds...
+    assert len(_try(core, "io")) == 20
+    _, seqs, _, _, _ = core.build_body("d1", 1, max_readings=37)
+    assert len(seqs) == 10
+    # ...and after a 400 against a batch, one reading per request holds.
+    _, seqs, lines, acks, _ = core.build_body("d1", 1, max_readings=37)
+    core.on_reply(400, {"ok": False, "error": "invalid_envelope"}, seqs, lines, acks)
+    _, seqs, _, _, _ = core.build_body("d1", 1, max_readings=37)
+    assert len(seqs) == 1
+
+
+def test_a_failure_at_the_reduced_size_starts_the_count_again():
+    core = make_core(batch_max=20)
+    enqueue(core, 600)
+    assert len(_try(core, "io")) == 20
+    for _ in range(flcore.BATCH_REGROW_AFTER - 1):
+        assert len(_try(core)) == 10
+    assert len(_try(core, "io")) == 10  # one short of the count: halved again, count restarts
+    for _ in range(flcore.BATCH_REGROW_AFTER):
+        assert len(_try(core)) == 5
+    assert len(_try(core)) == 10
+    for _ in range(flcore.BATCH_REGROW_AFTER - 1):
+        assert len(_try(core)) == 10
+    assert len(_try(core)) == 20  # back at the maximum, and it stays there
+    assert len(_try(core)) == 20
+
+
+def test_failures_before_the_connection_is_up_do_not_shrink_the_batch():
+    core = make_core(batch_max=20)
+    enqueue(core, 30)
+    for stage in ("dns", "connect", "tls", None):
+        if stage is not None:
+            assert len(_try(core, stage)) == 20
+    # a transient HTTP status is not a size problem either
+    _, seqs, lines, acks, _ = core.build_body("d1", 1)
+    core.on_reply(503, {"ok": False, "error": "actor_unavailable"}, seqs, lines, acks)
+    assert len(_try(core)) == 20
+
+
 def test_backoff_equal_jitter_never_below_half_ceiling():
     # A mutation that removes the lower half (delay = rand() * ceiling)
     # returns 0 when rand() == 0. The correct "equal jitter" formula

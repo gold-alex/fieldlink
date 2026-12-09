@@ -227,6 +227,26 @@ def test_held_readings_are_stamped_from_ticks_once_the_clock_is_set():
     assert len(app._held) == 0
 
 
+def test_the_hold_is_bounded_and_drops_the_oldest_first():
+    n = flapp.MAX_HELD + 3
+    app = make_app(replies=[ok_reply(20)])
+    for i in range(n):
+        app.sample()
+        if i < n - 1:
+            app.timer_.advance(1000)
+    # The board has about 14 kB of Python heap to spare; an unbounded hold would take the
+    # memory TLS needs, so the cap is part of the memory plan, not a convenience.
+    assert flapp.MAX_HELD <= 64
+    assert len(app._held) == flapp.MAX_HELD
+    assert app._held_dropped == 3
+    assert app.flush() == "sent"
+    body = json.loads(app.transport.bodies[0])
+    # the three oldest went; what is sent first is the fourth sample, with its own time
+    assert body["readings"][0]["ts"] == NOW * 1000 - (n - 1 - 3) * 1000
+    seqs = [r["seq"] for r in body["readings"]]
+    assert seqs == list(range(len(seqs))), "numbering starts at the oldest reading kept"
+
+
 # ---------------------------------------------------------------------------
 # the gateway guard
 # ---------------------------------------------------------------------------
@@ -442,6 +462,125 @@ def test_load_config_ca_fallback_is_optional_and_must_exist_when_named(tmp_path)
     (tmp_path / "ca.pem").write_text("root")
     cfg = flapp.load_config(_tls_config(tmp_path, ca_fallback=str(tmp_path / "ca.pem")))
     assert cfg["ca_fallback"].endswith("ca.pem")
+
+
+def test_batch_limit_follows_the_python_heap_that_is_free():
+    # Measured on the board: ~10 kB for the session and the request, ~400 B per reading.
+    assert flapp.batch_limit_for(24_000) >= 20  # the usual case: a full batch
+    assert flapp.batch_limit_for(14_240) == 10
+    assert flapp.batch_limit_for(10_240 + 400) == 1
+    assert flapp.batch_limit_for(10_240) == 1  # never below one reading
+    assert flapp.batch_limit_for(0) == 1
+    assert flapp.batch_limit_for(-5_000) == 1
+
+
+def _app_with_backlog(n, free):
+    app = make_app(replies=[ok_reply(20)] * 8)
+    app._py_free = lambda: free[0]
+    for _ in range(n):
+        app.sample()
+        app.timer_.advance(1000)
+    return app
+
+
+def test_a_batch_is_cut_to_what_the_python_heap_can_hold_without_growing():
+    # Seen on the board: a 20-reading request made the Python heap grow into the memory TLS
+    # and the network stack need, and nothing could be sent after that.
+    free = [14_240]
+    app = _app_with_backlog(30, free)
+    assert app.flush() == "sent"
+    first = json.loads(app.transport.bodies[-1])["readings"]
+    assert len(first) == 10
+    free[0] = 2_000  # almost nothing left: still one reading, the oldest
+    assert app.flush() == "sent"
+    second = json.loads(app.transport.bodies[-1])["readings"]
+    assert len(second) == 1 and second[0]["seq"] == first[-1]["seq"] + 1
+    free[0] = 60_000  # memory back: full batches again (the core's own maximum applies)
+    assert app.flush() == "sent"
+    third = json.loads(app.transport.bodies[-1])["readings"]
+    assert len(third) == 19 and third[0]["seq"] == second[0]["seq"] + 1
+    assert app.core.pending() == 0
+
+
+def test_a_request_that_fails_with_the_connection_up_makes_the_next_one_smaller():
+    # The stage has to travel from the transport's error, through flush, to the core.
+    app = make_app(replies=[flapp.TransportError("io", "[Errno 116] ETIMEDOUT"), ok_reply(15)])
+    for _ in range(30):
+        app.sample()
+        app.timer_.advance(1000)
+    assert app.flush() == "retry"
+    assert len(json.loads(app.transport.bodies[-1])["readings"]) == 30
+    failed = [f for _lvl, evt, f in app.log_.events if evt == "send_failed"]
+    assert failed[-1]["stage"] == "io" and failed[-1]["next_batch_max"] == 15
+    app.timer_.advance(60_000)
+    assert app.flush() == "sent"
+    assert len(json.loads(app.transport.bodies[-1])["readings"]) == 15
+
+
+def test_a_failure_before_the_connection_is_up_leaves_the_batch_size_alone():
+    app = make_app(replies=[flapp.TransportError("tls", "handshake failed"), ok_reply(30)])
+    for _ in range(30):
+        app.sample()
+        app.timer_.advance(1000)
+    assert app.flush() == "retry"
+    app.timer_.advance(60_000)
+    assert app.flush() == "sent"
+    assert len(json.loads(app.transport.bodies[-1])["readings"]) == 30
+
+
+def test_without_a_memory_probe_batches_are_not_limited():
+    app = make_app(replies=[ok_reply(20)] * 2)
+    for _ in range(30):
+        app.sample()
+        app.timer_.advance(1000)
+    assert app.flush() == "sent"
+    assert len(json.loads(app.transport.bodies[-1])["readings"]) == 30
+
+
+def test_heap_guard_restarts_only_when_every_failing_request_began_short_of_memory():
+    g = flapp.HeapGuard(need=40_000, after=3)
+    # Failures with enough memory at the start are the network's business, however many.
+    for _ in range(10):
+        g.begin(60_000)
+        assert g.failed(600) is False
+    # Short of memory three requests running, each failing: restart on the third.
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(20_000)
+    assert g.failed(600) is True
+
+
+def test_heap_guard_does_not_restart_a_board_that_has_only_just_started():
+    g = flapp.HeapGuard(need=40_000, after=3, min_uptime_s=120)
+    for uptime in (20, 40, 60, 119):
+        g.begin(20_000)
+        assert g.failed(uptime) is False  # short and failing, but a restart was just tried
+    g.begin(20_000)
+    assert g.failed(120) is True
+
+
+def test_heap_guard_count_is_cleared_by_an_answer_or_by_memory_coming_back():
+    g = flapp.HeapGuard(need=40_000, after=3)
+    g.begin(20_000)
+    g.failed(600)
+    g.begin(20_000)
+    g.failed(600)
+    g.begin(20_000)
+    g.ok()  # short of memory, but the request got its answer
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(45_000)  # a dip that passed: the count starts again
+    assert g.failed(600) is False
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(20_000)
+    assert g.failed(600) is False
+    g.begin(39_999)
+    assert g.failed(600) is True
 
 
 def test_ca_chooser_moves_to_the_other_file_only_after_consecutive_failures():

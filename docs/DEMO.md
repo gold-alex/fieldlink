@@ -91,7 +91,18 @@ esp32-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
 
 ## 7. The thing that broke (1 min)
 
-> **TODO(author):** tell the real story from [FIELD-NOTES.md](FIELD-NOTES.md): what you saw, what you thought it was, what it actually was, and what in the repo changed because of it. One minute. Show the log line or the screenshot that gave it away.
+> **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
+
+**Show:** the two log lines from [FIELD-NOTES.md](FIELD-NOTES.md), "The thing that broke": the certificate error, and the `tls_failed_heap` line whose last number is 20.
+
+**Say (about one minute):**
+
+- "In a two-hour run the board lost nothing, but one TLS handshake in a hundred failed, and the error said the server's certificate was not correctly signed."
+- "So it looked like a server problem. It was not: a laptop checking the same host every five seconds never saw a bad chain."
+- "I made the firmware log how low its memory had been whenever a handshake failed. The answer was 20 bytes. The TLS library had run out of memory in the middle of a signature check and reported it as a bad signature."
+- "The memory had gone to my own firmware: I had given the Python heap 30 kB at start so it would not grow later, and TLS needed that room."
+- "The first fix, giving it less, broke something else. Single readings were fine, but a backlog batch stalled for 200 seconds, because the Python heap grew in the middle of the request and took the network stack's memory. I only saw that because I forced a backlog instead of trusting the happy path."
+- "What is in the repo now: a number chosen from measurements at both ends, batches sized to the memory that is free, and a log line that names the real cause."
 
 ## 8. If time allows: change the device from the cloud
 

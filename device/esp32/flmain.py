@@ -24,6 +24,10 @@ BME280_ADDRESS = 0x77
 WIFI_JOIN_TIMEOUT_MS = 25000
 NTP_ATTEMPTS = 5
 HTTP_TIMEOUT_S = 20
+# The least system heap one TLS handshake was measured to take on this board (40-49 kB when the
+# trust anchor is the issuing intermediate). A request that begins with less cannot complete.
+HANDSHAKE_HEAP_NEED = 40 * 1024
+RESTART_MIN_UPTIME_S = 120  # no self-restart sooner than this after the last start
 
 
 # ---------------------------------------------------------------------------
@@ -170,6 +174,44 @@ def _idf():
     return sum(r[1] for r in info), max(r[2] for r in info)
 
 
+def _py_free():
+    """Python heap free without growing it. This port's gc.mem_free() also counts the largest
+    block of system heap the Python heap could still grow into; that is the growth to avoid."""
+    import gc
+
+    gc.collect()
+    return gc.mem_free() - _idf()[1]
+
+
+_PY_TOTAL_AFTER_PIN = 0  # size of the Python heap once the heap plan is in place; 0 = not pinned
+
+
+def _py_total():
+    """Size of the Python heap. This port's gc.mem_free() also counts the largest block of system
+    heap the Python heap could still grow into, so that block is taken off again."""
+    import gc
+
+    return gc.mem_alloc() + gc.mem_free() - _idf()[1]
+
+
+def _py_heap_grown():
+    """None, or what to log when the Python heap is larger than the heap plan left it: it has
+    grown again, out of the memory TLS and the network stack need. Measured twice, because the
+    two readings behind _py_total() are not taken at the same instant."""
+    if not _PY_TOTAL_AFTER_PIN:
+        return None
+    total = min(_py_total(), _py_total())
+    if total < _PY_TOTAL_AFTER_PIN + 8192:
+        return None
+    idf_free, idf_largest = _idf()
+    return {
+        "py_total": total,
+        "after_pin": _PY_TOTAL_AFTER_PIN,
+        "idf_free": idf_free,
+        "idf_largest": idf_largest,
+    }
+
+
 def _idf_regions():
     """Every data-capable heap region as [total, free, largest_free, min_free_since_boot]."""
     import esp32
@@ -182,34 +224,59 @@ def _pin_heap(log):
     the Python heap can only grow by a bounded amount. Then keep one object
     in the new area so gc.collect() does not hand it back.
 
-    Numbers from the ESP32-D0WD-V3 (MicroPython v1.29.0):
+    Numbers from the ESP32-D0WD-V3 (MicroPython v1.29.0), measured on the board:
     - system heap free after Wi-Fi joins: ~79-86 kB
-    - one TLS session needs ~33 kB system heap (43 kB -> 10 kB during)
-      plus ~21 kB of Python heap
-    - MicroPython doubles the Python heap when exhausted, grabbing 56-64 kB
-      of system heap in one step if it is available.
-    - By capping the growth to ~32 kB we leave >43 kB free for TLS.
+    - one TLS handshake peaks at ~40-49 kB of system heap (trusting the issuing
+      intermediate; ~50-56 kB when verifying up to a 4096-bit root) and holds
+      ~33 kB while the session is open
+    - the Python heap starts at ~57 kB; the agent uses ~48 kB of it at start and
+      ~55 kB with a session open, so it has to grow, but only by a little
+    - left alone, MicroPython grows the Python heap by 56-64 kB in one step
+      when that much is free, which leaves TLS short for good
+    - the growth was first capped at 30 kB. That left ~40 kB of system heap
+      before a handshake, and about 1 handshake in 100 failed with
+      MBEDTLS_ERR_MPI_ALLOC_FAILED inside an RSA signature check (the system
+      heap's low-water mark fell to 20 bytes), often reported as "certificate
+      is not correctly signed by the trusted CA".
+    - 12 kB was too little: building a 20-reading request (the agent then has
+      ~55 kB live, ~61 kB at the peak) made the Python heap grow a second time
+      with a TLS session open, that took what the network stack needed, and
+      the request never left (each attempt stalled ~200 s in the write).
+    - 20 kB leaves the Python heap ~14 kB over its measured peak and gives
+      10 kB back to TLS. post() warns (py_heap_regrew) if it ever grows again.
     """
     import gc
 
     import machine
 
     global _HEAP_PIN
-    grow = 30 * 1024
+    grow = 20 * 1024
     gc.collect()
     _free0, largest = _idf()
     if largest <= grow + 8192:
         log("warn", "heap_not_pinned", {"idf_largest": largest})
         return
-    uart = machine.UART(
-        2, baudrate=9600, rxbuf=min(65000, largest - grow)
-    )  # holds system heap back; rxbuf is 16-bit
+    # A UART's driver buffers come from the system heap, which makes an unused UART a way to
+    # hold memory back for a moment. Each buffer size is 16-bit, so the receive buffer takes
+    # what it can and the transmit buffer the rest.
+    hold = largest - grow
+    rx = min(65000, hold)
+    tx = min(65000, hold - rx)
+    if tx >= 512:
+        uart = machine.UART(2, baudrate=9600, rxbuf=rx, txbuf=tx)
+    else:
+        uart = machine.UART(2, baudrate=9600, rxbuf=rx)
     time.sleep_ms(300)
     free1, _ = _idf()
     fill = []
     while free1 - _idf()[0] < 8192 and len(fill) < 40:
-        fill.append(bytearray(4096))  # the Python heap grows once, by what is left (about 30 kB)
+        fill.append(bytearray(4096))  # the Python heap grows once, by what is left (about `grow`)
     took = free1 - _idf()[0]
+    if not fill:
+        # Something else took the memory between the two measurements; nothing to pin.
+        uart.deinit()
+        log("warn", "heap_not_pinned", {"idf_largest": largest})
+        return
     _HEAP_PIN = fill[-1]
     del fill
     gc.collect()
@@ -217,6 +284,8 @@ def _pin_heap(log):
     gc.collect()
     gc.threshold(4096)
     free2, largest2 = _idf()
+    global _PY_TOTAL_AFTER_PIN
+    _PY_TOTAL_AFTER_PIN = gc.mem_alloc() + gc.mem_free() - largest2
     log(
         "info",
         "heap_pinned",
@@ -225,6 +294,7 @@ def _pin_heap(log):
             "idf_free": free2,
             "idf_largest": largest2,
             "py_alloc": gc.mem_alloc(),
+            "py_total": _PY_TOTAL_AFTER_PIN,
             # The reservation above drives the low-water mark down on purpose; logged so that the
             # marks left later by a TLS handshake can be told apart from it.
             "idf": _idf_regions(),
@@ -242,6 +312,7 @@ class HttpTransport:
 
     _enomem_count = 0
     _heap_logged = False
+    _guard = None  # flapp.HeapGuard, shared by every transport instance for the life of the boot
     _ca = None  # flapp.CaChooser, shared by every transport instance for the life of the boot
 
     def __init__(self, cfg, log=None):
@@ -250,6 +321,45 @@ class HttpTransport:
 
     def post(self, body):
         """POST body, signed. -> (status, headers, text, rtt_ms, request_bytes)."""
+        if HttpTransport._guard is None:
+            HttpTransport._guard = flapp.HeapGuard(HANDSHAKE_HEAP_NEED, min_uptime_s=RESTART_MIN_UPTIME_S)
+        guard = HttpTransport._guard
+        # Nothing of ours is open here, so this is what the next handshake has to work with.
+        idf_free, idf_largest = _idf()
+        guard.begin(idf_free)
+        try:
+            out = self._post(body)
+        except flapp.TransportError as e:
+            if e.stage in ("tls", "io") and guard.failed(time.ticks_ms() // 1000):
+                # Requests keep failing and each began without the memory a handshake needs.
+                # Only a restart gives it back; what is queued is in flash and survives.
+                self._log(
+                    "fatal",
+                    "heap_short_restart",
+                    {
+                        "idf_free": idf_free,
+                        "idf_largest": idf_largest,
+                        "need": guard.need,
+                        "failures": guard.short,
+                        "stage": e.stage,
+                    },
+                )
+                time.sleep(1)
+                import machine
+
+                machine.reset()
+            raise
+        guard.ok()
+        return out
+
+    def _log(self, level, evt, fields):
+        if self.log is not None:
+            try:
+                self.log(level, evt, fields)
+            except Exception:
+                pass
+
+    def _post(self, body):
         cfg = self.cfg
         tls, host, port, path = cfg["_url"]
         import socket
@@ -320,7 +430,12 @@ class HttpTransport:
                                 )
                             except Exception:
                                 pass
-                        if HttpTransport._enomem_count >= 3:
+                        if (
+                            HttpTransport._enomem_count >= 3
+                            and time.ticks_ms() // 1000 >= RESTART_MIN_UPTIME_S
+                        ):
+                            # Not within two minutes of the last start: a board short of
+                            # memory from boot must not reset in a tight loop.
                             time.sleep(1)
                             import machine
 
@@ -349,7 +464,13 @@ class HttpTransport:
                 return sock.read(n)
 
             try:
-                _write_all(sock, head.encode() + body.encode())
+                if len(head) + len(body) <= 1024:
+                    # A single reading: one TLS record, one segment on the air.
+                    _write_all(sock, head + body)
+                else:
+                    # A backlog batch: no joined copy of a 2 kB request on a heap this size.
+                    _write_all(sock, head)
+                    _write_all(sock, body)
                 status, headers, raw = flapp.read_response(read_one, read_exact)
             except OSError as e:
                 raise flapp.TransportError("io", f"{e}") from e
@@ -360,19 +481,30 @@ class HttpTransport:
             return status, headers, text, time.ticks_diff(time.ticks_ms(), t0), len(head) + len(body)
         finally:
             if sock is not None:
+                # Before the connection is closed: an area the Python heap grew into during this
+                # request is handed back soon after, so this is the only place it can be seen.
+                grown = _py_heap_grown()
+                if grown:
+                    self._log("warn", "py_heap_regrew", grown)
                 try:
                     sock.close()
                 except OSError:
                     pass
 
 
-def _write_all(sock, data):
-    view = memoryview(data)
-    while view:
-        n = sock.write(view)
-        if not n:
-            raise OSError("write stalled")
-        view = view[n:]
+def _write_all(sock, text):
+    """Write an ASCII str without making a bytes copy of it (MicroPython streams take a str as
+    it stands). The head and the envelope are ASCII by construction, so characters are bytes."""
+    n = sock.write(text)
+    if not n:
+        raise OSError("write stalled")
+    if n < len(text):
+        view = memoryview(text.encode())[n:]
+        while view:
+            n = sock.write(view)
+            if not n:
+                raise OSError("write stalled")
+            view = view[n:]
 
 
 # ---------------------------------------------------------------------------
@@ -415,6 +547,7 @@ def build_app(cfg):
         lock=_thread.allocate_lock(),
         start_thread=_thread.start_new_thread,
         feed=feed,
+        py_free=_py_free,
     )
 
 
