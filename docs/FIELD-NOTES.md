@@ -8,17 +8,17 @@ What actually happened getting a device onto the Telnyx network and reporting th
 
 | | |
 |---|---|
-| Date | TODO(author) |
+| Date | 2026-12-09 |
 | Router / modem | TODO(author): iPhone model, iOS version, modem firmware version (Settings → General → About) |
 | SIM | Telnyx eSIM, ICCID ending 9877, `sim_card_id` `a69df3ec-bf17-4330-884d-57e5c3a03cde`, in SIM card group `4433d47b-0689-46b0-be32-43a80056a0a1` with a 512 MB data limit (the limit comes from the group) |
 | Device | Inland ESP32 dev board (ESP32-D0WD-V3, 4 MB flash), MicroPython v1.29.0, `ESP32_GENERIC` build, firmware from `device/esp32/` |
 | Sensor | Adafruit BME280 breakout on I2C at `0x77` (chip id `0x60`): temperature, humidity, pressure |
-| Link between device and router | TODO(author): confirm. The board can only use the hotspot's Wi-Fi (2.4 GHz, "Maximize Compatibility" on); the laptop was on USB for the benchmark |
+| Link between device and router | The hotspot's Wi-Fi, for the board and for the benchmark laptop. USB tethering was tried for the laptop: with the Telnyx line carrying data the phone never handed the Mac an address over the cable |
 | Phone settings | TODO(author): confirm Data Roaming on, Allow Cellular Data Switching off, Low Data Mode on, Wi-Fi off |
 | APN | `data00.telnyx` |
-| Carrier attached to | TODO(author): PLMN / carrier name, from `./fieldlink sim-sessions <device>` |
-| Radio access technology | TODO(author): as the network recorded it (`./fieldlink sim-sessions <device>`), and the band from Field Test Mode |
-| Signal | TODO(author): RSRP / RSRQ / SINR |
+| Carrier attached to | PLMN 310-260 for the benchmark; 311-480 for three minutes earlier the same morning (`./fieldlink sim-sessions esp32-01`). TODO(author): carrier names |
+| Radio access technology | EUTRA (LTE), as the network recorded it. Band not recorded |
+| Signal | not recorded |
 
 ## Provisioning, step by step
 
@@ -49,7 +49,14 @@ Everything in this list happened before the SIM carried any traffic: on the benc
 6. **Running the simulator's watchdog scenario against the live backend marked the real device offline three times.** The scenario lowers the fleet-wide heartbeat setting for about a minute, and `esp32-01` was reporting every 15 s. The scenario now prints a warning, and the demo script says not to run it during a demo.
 7. **The first draft of the demo script named an alert that does not exist** (`temp_high`, raised "within one interval"). The alert is `over_temp` and it needs three consecutive readings. Caught by reading the script against the code before rehearsing it.
 
-TODO(author): add what did not work on the cellular side (eSIM activation, APN, hotspot, the board joining the phone), with the SIM's connectivity log where it helps.
+> **TODO(author):** draft of the cellular side, from this morning's session (2026-12-09). Check every line, put it in your own words, add the eSIM purchase and activation, then delete this marker.
+
+8. **The first "cellular" run was not on the Telnyx SIM.** The phone's hotspot was up, the board joined gateway `172.20.10.1`, `diagnose` said `live_data_session: connected` on PLMN 310-260, and 180 readings arrived in 30 minutes. All of that was true and none of it showed which line carried the data: the phone's data line was still the primary carrier. The one number that disagreed was the SIM's data counter, flat at 0.0113 MB through the whole run, and it was explained away as lag. An attached SIM with a data session is not a SIM carrying this traffic. That run is not counted anywhere.
+9. **What did show the line:** a what-is-my-address page opened on the phone named Telnyx as the provider after the data line was switched, and the backend's hostname resolved through the hotspot to a different address (`153.116.17.2`) than from the home connection (`66.93.176.101`).
+10. **A laptop on a hotspot is not a quiet client.** The moment the Mac's only route was the phone, its own background traffic sent 2.6 MB up the link in 10 s, enough to make every DNS lookup time out (three lost pings in four, 1.5 s round trips) and, on the Telnyx SIM, enough to use the group's 512 MB limit in about half an hour. The benchmark ran behind a packet filter that let out only DNS, DHCP, ICMP and the backend.
+11. **That filter then blocked the benchmark.** The first rule allowed the backend's address as resolved at home. `*.telnyxcompute.com` resolves by location with a 60 s TTL, so through the SIM it was another address and every connection was refused locally. The runner now resolves the name after joining the hotspot and allows what it gets.
+12. **USB tethering did not work on the Telnyx line.** The Mac saw the phone and a link, and got a self-assigned `169.254` address: no DHCP answer. Over the hotspot's Wi-Fi the same phone served the Mac at once. Not investigated further.
+13. **The SIM's data counter did not move in about an hour of real use** (the phone browsing from about 18:45 UTC, then 5.09 MB of benchmark traffic ending 19:40). `current_billing_period_consumed_data` read 0.0113 MB at every one of 47 readings during the benchmark, and the connectivity log showed no record newer than the session created at 17:57 UTC.
 
 ## The thing that broke
 
@@ -112,7 +119,11 @@ In the order they came up. Each is something seen on this account between 2026-1
 12. **An actor's `console.log` output is not in the function's log.** `telnyx-edge logs <function>` shows only the function's lines; what the actor does on its own (an alarm marking a device offline, a WebSocket publish) is in a second stream, `telnyx-edge actors logs <Type>`. I read the first for an hour, concluded the actor's lines were lost, and wrote that down before finding the second command in the CLI's help. Following one request now means two terminals and the `req_id`.
 13. **`telnyx-edge logs` redacts anything shaped like 32 hex characters, including the platform's own `x-request-id`.** A function that logs the request id it was handed gets `[redacted]` on every line, with nothing saying why. I only noticed because I went looking for one specific request.
 
-TODO(author): add the cellular side in the same style: buying and activating the eSIM, the APN for Personal Hotspot (not found in the Telnyx docs), how long the data counter and the connectivity log take to show traffic.
+> **TODO(author):** draft, cellular side. Reword, add buying and activating the eSIM and the Personal Hotspot APN, then delete this marker.
+
+14. **Nothing on the Telnyx side says which traffic a SIM is carrying right now.** The SIM object says a data session exists; it does not say that the bytes a device just sent went through it. On a dual-SIM phone the session stays up while another line carries the data. The data counter would settle it and it did not move in the hour it was watched, so the fastest proof available was the egress address seen by a public website.
+15. **The data counter's refresh time is not documented where I looked**, and it decides how a benchmark has to be designed: a harness that waits ten minutes for the counter to settle measures nothing if the counter updates hourly or daily.
+16. **Edge Compute hostnames resolve by location.** Good for latency, and a trap for an allow-list: the address a function has from an office network is not the address it has from the SIM.
 
 ## Platform behaviour to confirm
 

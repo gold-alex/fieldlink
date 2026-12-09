@@ -20,7 +20,7 @@ There are two device implementations that speak the same protocol. The **ESP32 f
 
 ## Status
 
-> The backend is deployed and the URLs below are live. **TODO(author):** add the cellular run and the benchmark here once they are done.
+> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the SIM's data counter had not moved when this was written, so the SIM-side check of that run is still open.
 
 | | |
 |---|---|
@@ -36,7 +36,7 @@ What has been verified, and where:
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
-| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
+| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. Not run: the keep-alive probe. Not confirmed: the SIM-side byte count (the counter did not move while watched) |
 
 ## Try it in five minutes, with no hardware and no account
 
@@ -492,7 +492,9 @@ The firmware modules are precompiled with `mpy-cross` because compiling `flcore.
 
 On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, compared against what the SIM was billed, and projected onto reporting intervals.
 
-> **TODO(author):** two or three sentences with the measured headline numbers and the interval you would recommend for this use case, once the cellular run is in.
+> **TODO(author):** draft from the measured numbers. Reword, then delete this marker.
+
+Measured over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)): one reading sent on its own HTTPS connection is 9,063 bytes on the wire, of which 203 are the reading. On a connection that is already open the same report is 889 bytes, and fifty readings batched on an open connection cost 139 bytes each. At one report a minute on a fresh connection a device uses about 392 MB a month, which only just fits this SIM group's 512 MB limit; at one every five minutes it is 78 MB. For a sensor like this one, where a reading matters within minutes and not seconds, the recommendation is to sample often, batch, and report every few minutes.
 
 ## What changes at 10,000 devices
 
