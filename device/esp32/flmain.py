@@ -170,6 +170,13 @@ def _idf():
     return sum(r[1] for r in info), max(r[2] for r in info)
 
 
+def _idf_regions():
+    """Every data-capable heap region as [total, free, largest_free, min_free_since_boot]."""
+    import esp32
+
+    return [list(r) for r in esp32.idf_heap_info(esp32.HEAP_DATA)]
+
+
 def _pin_heap(log):
     """After Wi-Fi is up, reserve most of the system heap temporarily so that
     the Python heap can only grow by a bounded amount. Then keep one object
@@ -213,7 +220,15 @@ def _pin_heap(log):
     log(
         "info",
         "heap_pinned",
-        {"py_heap_grew": took, "idf_free": free2, "idf_largest": largest2, "py_alloc": gc.mem_alloc()},
+        {
+            "py_heap_grew": took,
+            "idf_free": free2,
+            "idf_largest": largest2,
+            "py_alloc": gc.mem_alloc(),
+            # The reservation above drives the low-water mark down on purpose; logged so that the
+            # marks left later by a TLS handshake can be told apart from it.
+            "idf": _idf_regions(),
+        },
     )
 
 
@@ -226,6 +241,7 @@ class HttpTransport:
     """POST body, signed. Tracks consecutive TLS ENOMEM for reset logic."""
 
     _enomem_count = 0
+    _heap_logged = False
 
     def __init__(self, cfg, log=None):
         self.cfg = cfg
@@ -261,6 +277,14 @@ class HttpTransport:
                 try:
                     sock = ctx.wrap_socket(sock, server_hostname=host)
                     HttpTransport._enomem_count = 0
+                    if not HttpTransport._heap_logged and self.log is not None:
+                        # Once per boot, with the first session still open: the low-water marks a
+                        # normal handshake leaves, to compare with the ones logged at a failure.
+                        HttpTransport._heap_logged = True
+                        try:
+                            self.log("info", "tls_heap_baseline", {"idf": _idf_regions()})
+                        except Exception:
+                            pass
                 except (OSError, ValueError) as e:
                     err = getattr(e, "errno", None)
                     if err is None:
@@ -297,6 +321,13 @@ class HttpTransport:
                             import machine
 
                             machine.reset()
+                    elif self.log is not None:
+                        # mbedTLS reports a signature check that could not be completed the same
+                        # way as a bad signature, so record how low the system heap has been.
+                        try:
+                            self.log("warn", "tls_failed_heap", {"idf": _idf_regions()})
+                        except Exception:
+                            pass
                     raise flapp.TransportError("tls", f"handshake with {host}: {e}", errno=err) from e
             auth = flcore.auth_header(cfg["device_secret"], cfg["device_id"], cfg["device_kid"], body)
             head = flapp.request_head(path, host, auth, len(body))
