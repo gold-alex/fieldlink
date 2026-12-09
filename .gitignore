@@ -2,6 +2,8 @@
 .env
 .env.*
 !.env.example
+device/esp32/config.json
+device/esp32/*.log
 *.db
 *.db-wal
 *.db-shm
