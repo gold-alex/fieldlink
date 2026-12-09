@@ -137,18 +137,42 @@ describe("fleet-api", () => {
       expect(await diagnose()).toMatchObject({ verdict: "device_silent", layer: "device", confidence: "high" });
     });
 
-    it("sim_not_enabled when the SIM was put in standby: same silence, different owner", async () => {
+    it("sim_not_enabled when the SIM was disabled: same silence, different owner", async () => {
+      const { api, send, secret, diagnose, clock } = await stackWithDevice();
+      await send("d1", secret, [reading(0, T0)]);
+      expect((await api("POST", "/v1/devices/d1/sim/disable")).status).toBe(202);
+      clock.advance(SILENT_MS);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "sim_not_enabled", layer: "sim" });
+      expect(d.summary).toContain("disabled");
+
+      await api("POST", "/v1/devices/d1/sim/enable");
+      await send("d1", secret, [reading(1, clock.now())]);
+      expect(await diagnose()).toMatchObject({ verdict: "healthy" });
+    });
+
+    // Seen on the real SIM on 2026-12-09: a SIM put in standby kept its data session, the device
+    // kept reporting, and Telnyx set it back to enabled when it next attached. Standby is not a
+    // cut-off, so a silent device on a standby SIM must not be blamed on the SIM.
+    it("a SIM in standby is not blamed for a silent device: it can still connect", async () => {
       const { api, send, secret, diagnose, clock } = await stackWithDevice();
       await send("d1", secret, [reading(0, T0)]);
       expect((await api("POST", "/v1/devices/d1/sim/standby")).status).toBe(202);
       clock.advance(SILENT_MS);
       const d = await diagnose();
-      expect(d).toMatchObject({ verdict: "sim_not_enabled", layer: "sim" });
-      expect(d.summary).toContain("standby");
+      expect(d).toMatchObject({ verdict: "device_silent", layer: "device" });
+      const status = (d.evidence as { check: string; ok: boolean; detail: string }[]).find((e) => e.check === "sim.status");
+      expect(status).toMatchObject({ ok: true });
+      expect(status?.detail).toContain("standby");
+    });
 
-      await api("POST", "/v1/devices/d1/sim/enable");
-      await send("d1", secret, [reading(1, clock.now())]);
-      expect(await diagnose()).toMatchObject({ verdict: "healthy" });
+    it("no warning when readings arrive over a SIM in standby with a live session", async () => {
+      const { api, send, secret, diagnose } = await stackWithDevice();
+      expect((await api("POST", "/v1/devices/d1/sim/standby")).status).toBe(202);
+      await send("d1", secret, [reading(0, T0)]);
+      const d = await diagnose();
+      expect(d).toMatchObject({ verdict: "healthy" });
+      expect(JSON.stringify(d.warnings ?? [])).not.toContain("standby");
     });
 
     it("sim_data_exhausted when the SIM hit its data limit", async () => {

@@ -5,7 +5,7 @@
  * different owners and different fixes:
  *
  *   backend   the ingest function, KV or the actor is failing
- *   SIM       the SIM is disabled, in standby, or out of data
+ *   SIM       the SIM is disabled or out of data
  *   network   the SIM is allowed on the network but has no data session
  *             (no coverage, radio off, router or hotspot powered down)
  *   device    connectivity is fine and the device still is not reporting
@@ -76,6 +76,17 @@ export interface DiagnoseInput {
   now_ms: number;
 }
 
+/**
+ * Whether a SIM in this status may open a data session.
+ *
+ * `standby` counts as allowed. Seen on a real Telnyx SIM on 2026-12-09: put in standby, it kept
+ * its open session for more than four minutes, and when it next attached Telnyx set it back to
+ * `enabled` unasked. Standby parks a SIM; it does not cut it off. `disabled` does.
+ */
+export function simMayPassData(status: string): boolean {
+  return status === "enabled" || status === "standby";
+}
+
 function fmtAge(seconds: number): string {
   if (seconds < 120) return `${Math.round(seconds)}s`;
   if (seconds < 7200) return `${Math.round(seconds / 60)}m`;
@@ -116,8 +127,10 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
   if (sim) {
     evidence.push({
       check: "sim.status",
-      ok: sim.status === "enabled",
-      detail: sim.status_reason ? `${sim.status} (${sim.status_reason})` : sim.status,
+      ok: simMayPassData(sim.status),
+      detail:
+        (sim.status_reason ? `${sim.status} (${sim.status_reason})` : sim.status) +
+        (sim.status === "standby" ? "; standby does not block data: the SIM returns to enabled when it next attaches" : ""),
     });
     evidence.push({
       check: "sim.live_data_session",
@@ -196,8 +209,8 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
   if (!stale) {
     // Readings are arriving, yet the SIM they are supposed to travel over is not
     // passing data. The device is fine; the claim "this telemetry is cellular" is not.
-    if (sim && (sim.status !== "enabled" || sim.live_data_session === "disconnected")) {
-      const state = sim.status !== "enabled" ? `'${sim.status}'` : "enabled with no data session";
+    if (sim && (!simMayPassData(sim.status) || sim.live_data_session === "disconnected")) {
+      const state = !simMayPassData(sim.status) ? `'${sim.status}'` : `${sim.status} with no data session`;
       warnings.push(
         `readings are arriving while the mapped SIM is ${state}: they are travelling over another network, ` +
           "the registry maps the wrong sim_card_id, or the SIM state has not caught up yet",
@@ -235,7 +248,7 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
         ],
       );
     }
-    if (sim.status !== "enabled") {
+    if (!simMayPassData(sim.status)) {
       return done(
         "sim_not_enabled",
         "sim",
@@ -250,7 +263,7 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
       return done(
         "no_data_session",
         "network",
-        "The SIM is enabled but has no data session: the modem or router is off, out of coverage, or not attached with APN data00.telnyx.",
+        `The SIM is ${sim.status} but has no data session: the modem or router is off, out of coverage, or not attached with APN data00.telnyx.`,
         [
           "Check the router/hotspot has power and signal",
           "Check data roaming is on and the APN is data00.telnyx",
@@ -307,8 +320,8 @@ export function diagnose(input: DiagnoseInput): Diagnosis {
     !sim
       ? "SIM state could not be checked, so this may be the device or its connectivity."
       : !sessionKnown
-        ? "The SIM is enabled, but the Wireless API did not report whether it has a data session, so this may be the device or its connectivity."
-        : `The SIM is enabled with a live data session${
+        ? `The SIM is ${sim.status}, but the Wireless API did not report whether it has a data session, so this may be the device or its connectivity.`
+        : `The SIM is ${sim.status} with a live data session${
             sim.limit_mb !== null && sim.consumed_mb !== null ? " and data to spare" : ""
           }${canaryRan ? ", and the ingest path is healthy" : ""}, so the device itself has stopped reporting.`,
     [

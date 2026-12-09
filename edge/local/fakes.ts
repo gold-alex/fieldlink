@@ -561,7 +561,9 @@ export class FakeSimApi implements SimApi {
         type: "esim",
         iccid: `8931041010${sim.id.replace(/[^0-9]/g, "").padEnd(10, "0").slice(0, 10)}`,
         status: { value: exceeded && sim.status === "enabled" ? "data_limit_exceeded" : sim.status },
-        live_data_session: sim.status === "enabled" && !exceeded ? sim.live_data_session : "disconnected",
+        // Standby keeps its session: seen on the real SIM, where only `disabled` cut one.
+        live_data_session:
+          (sim.status === "enabled" || sim.status === "standby") && !exceeded ? sim.live_data_session : "disconnected",
         current_billing_period_consumed_data: { amount: sim.consumed_mb.toFixed(3), unit: "MB" },
         ...(sim.limit_mb !== null ? { data_limit: { amount: String(sim.limit_mb), unit: "MB" } } : {}),
         sim_card_group_id: "00000000-0000-4000-8000-00000000g001",

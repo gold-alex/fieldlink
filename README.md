@@ -32,7 +32,7 @@ What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 367 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 369 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's live data session, and the source address of traffic through the hotspot matched against the SIM's connectivity log (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
@@ -354,7 +354,7 @@ So the three cases the challenge asks about are separated like this:
 
 - **(a) the device went silent:** canary passes, SIM is `enabled` with data left and a live session, last reading is older than the threshold → `device_silent`.
 - **(b) ingest broke:** canary fails → `ingest_down`, for every device at once. The dashboard header shows it without opening any device.
-- **(c) the SIM is disabled or out of data:** canary passes, SIM is `disabled` / `standby` / `data_limit_exceeded` → `sim_not_enabled` or `sim_data_exhausted`. (Seen on the real SIM for `disabled`. Listing `standby` here is a mistake found in the demo rehearsal: a SIM in `standby` can still connect. See "Limits and known gaps".)
+- **(c) the SIM is disabled or out of data:** canary passes, SIM is `disabled` / `data_limit_exceeded` → `sim_not_enabled` or `sim_data_exhausted`. Seen on the real SIM for `disabled`. `standby` is deliberately not in this list: on Telnyx a SIM in `standby` can still connect (its own status text is "Will move to the enabled status once connected"), so a silent device on a `standby` SIM is diagnosed as the device.
 
 The "within a minute" part comes from the actor's own alarm. Every reading re-arms it for `expected_interval_s × offline_after_missed + 5 s` (35 s by default). If it fires, the actor marks the device offline and records the event with nothing calling in, so staleness is detected by the backend rather than by someone noticing a flat chart.
 
@@ -380,7 +380,7 @@ esp32-01: HEALTHY  (layer: none, confidence: high)
 - **Heartbeat watchdog** on actor alarms, described above.
 - **Downlink commands.** `./fieldlink command <device> set_interval seconds=60` queues a command in the actor; it rides back on the device's next ingest response, is re-sent until the device acknowledges it (up to 10 deliveries, then it is given up on), and is applied once however many times it is delivered.
 - **Runtime config.** `./fieldlink config temp_high_c=8 flags.watchdog=false` changes thresholds and feature flags in KV; ingest picks them up within 15 seconds.
-- **SIM actions.** `./fieldlink sim-action <device> standby|enable|disable` through the Wireless API binding, for cutting off a misbehaving device from the same place you diagnose it. Run on the real SIM on 2026-12-09: `disable` cut a live session within seconds and `enable` restored the SIM in 45 s; `standby` does not cut a device off (the SIM kept its session and went back to `enabled` by itself on its next attach), so `diagnose` treating a `standby` SIM as unable to pass data is wrong and is a known gap.
+- **SIM actions.** `./fieldlink sim-action <device> standby|enable|disable` through the Wireless API binding, for cutting off a misbehaving device from the same place you diagnose it. Run on the real SIM on 2026-12-09: `disable` cut a live session within seconds and `enable` restored the SIM in 45 s; `standby` does not cut a device off (the SIM kept its session and went back to `enabled` by itself on its next attach). `diagnose` first treated a `standby` SIM as unable to pass data; that was corrected after the rehearsal and checked on the real SIM.
 - **Data-usage awareness.** A warning when the SIM passes `data_warn_pct` (80%) of its limit, and another when a SIM has no limit at all.
 - **The network's view of the SIM.** `./fieldlink sim-sessions <device>` reads the SIM's connectivity log through the same binding: registrations and data sessions with radio technology, serving network, APN and assigned address. The benchmark stores it with every run.
 - **Actor state on demand.** `./fieldlink state <device>` prints what the device's actor holds: latest reading, rolling window, sequence tracking, alerts, pending commands.
@@ -533,7 +533,7 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 367 tests + bundle check
+npm run check                  # typecheck + 369 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
@@ -552,7 +552,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
 - **One region, one SIM, one device.** Nothing here has been run as a fleet.
-- **Found in the demo rehearsal over the SIM (2026-12-09, after submission) and not yet fixed.** (1) When the Wi-Fi link drops, the ESP32 firmware stops its agent and restarts to rejoin, and takes no readings until it is back: readings already taken are kept and delivered, but the outage is a hole in time. (2) A restart in the middle of a sensor read can leave the BME280 holding the I2C bus; the firmware then loops on `SensorError` until the board loses power. (3) `diagnose` reports a silent device on a `standby` SIM as `SIM_NOT_ENABLED`, but on Telnyx a `standby` SIM can connect and is set back to `enabled` when it does. (4) One reading of 11.3 °C appeared among readings of 20 to 23 °C and has not been explained. [docs/DEMO.md](docs/DEMO.md) has what was seen.
+- **Found in the demo rehearsal over the SIM (2026-12-09, after submission) and not yet fixed.** (1) When the Wi-Fi link drops, the ESP32 firmware stops its agent and restarts to rejoin, and takes no readings until it is back: readings already taken are kept and delivered, but the outage is a hole in time. (2) A restart in the middle of a sensor read can leave the BME280 holding the I2C bus; the firmware then loops on `SensorError` until the board loses power. (3) One reading of 11.3 °C appeared among readings of 20 to 23 °C and has not been explained. [docs/DEMO.md](docs/DEMO.md) has what was seen.
 - **The ESP32 has little memory to spare for TLS.** A handshake takes 40-49 kB of the roughly 63 kB of system heap the firmware keeps for it, and the Wi-Fi driver's receive buffers come out of the same heap, so a handshake can still fail when the two coincide. Such a failure is retried one to three seconds later and no reading is lost. The memory budget above says what was measured and what the firmware does about it. The optional hardware watchdog (`watchdog`, 120 s) is off by default, so a request that stalls is bounded by the network stack's own timeout, which was 201 s the one time it was observed.
 
 ## AI tooling
