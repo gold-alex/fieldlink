@@ -1,0 +1,48 @@
+{
+  "run_id": "20261209T190951Z-idle",
+  "kind": "idle",
+  "path": "cellular-router",
+  "started": "2026-12-09T19:09:57.031Z",
+  "finished": "2026-12-09T19:15:05.466Z",
+  "interrupted": false,
+  "route_changed_during_run": false,
+  "path_violations": 0,
+  "harness_api_calls": 15,
+  "complete": true,
+  "operator_notes": {
+    "carrier": "310-260",
+    "rat": "LTE",
+    "location": "indoor",
+    "link": "hotspot-wifi",
+    "mac_firewall": "only DNS, DHCP, ICMP and the backend's addresses allowed out"
+  },
+  "network_seen": "EUTRA, PLMN 310-260, APN fr5-telnyx-ota-01.mnc210.mcc311.gprs; EUTRA, PLMN 310-260, APN dc2-telnyx-internet-01.mnc210.mcc311.gprs; EUTRA, PLMN 311-480, APN fr5-telnyx-ota-01.mnc210.mcc311.gprs",
+  "cells": [],
+  "sim": {
+    "first": {
+      "t": "2026-12-09T19:09:57.030Z",
+      "label": "start",
+      "consumed_mb": 0.0113,
+      "limit_mb": 512,
+      "status": "enabled",
+      "live_data_session": "connected"
+    },
+    "last": {
+      "t": "2026-12-09T19:15:05.460Z",
+      "label": "end",
+      "consumed_mb": 0.0113,
+      "limit_mb": 512,
+      "status": "enabled",
+      "live_data_session": "connected"
+    },
+    "delta_mb": 0.0,
+    "readings": 12,
+    "distinct_values": 1
+  },
+  "cost_projection": {
+    "usd_per_mb": null,
+    "rate_source": null,
+    "overhead_ratio": 1.0,
+    "rows": []
+  }
+}

@@ -1,7 +1,6 @@
 # What does one telemetry report cost over a Telnyx SIM?
 
-> **Status: methodology and harness are final; the cellular results are not in yet.**
-> Every number that belongs to a result is marked `TODO(author)` below. Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
+> **Status: one cellular session is in (2026-12-09): the idle control and the 760-request main run.** The keep-alive probe was not run, the idle control was 5 minutes, and the SIM's data counter had not moved when this was written, so the device-side byte counts are not yet checked against the SIM's own. Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
 
 ## The question
 
@@ -98,48 +97,137 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 
 ## Results
 
-> **TODO(author):** run steps 1 to 4 above on the cellular link, commit the run folders, and paste each `summary.md` here. Then fill in the conditions table. Do not edit numbers by hand: they come from `bench report`.
+One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was not run; and the SIM's data counter did not move while it was being watched, so nothing here is confirmed against the SIM's own count yet.
 
 ### Conditions
 
 | | |
 |---|---|
-| Date and local time | TODO(author) |
-| Location (indoor / outdoor, city) | TODO(author) |
-| Carrier the SIM attached to (PLMN) | TODO(author): from `network_seen_*` in `meta.json` |
-| Radio access technology | TODO(author): from `network_seen_*` in `meta.json`; band from Field Test Mode |
-| Signal (RSRP / RSRQ / SINR from Field Test Mode) | TODO(author) |
-| Router and its firmware | TODO(author): iPhone model, iOS version, modem firmware version, hotspot over USB or Wi-Fi |
-| Device | TODO(author): Mac model, macOS version, Python and OpenSSL versions (in `meta.json`) |
-| Ingest endpoint | TODO(author) |
+| Date and local time | 2026-12-09, 12:09 to 12:40 MST (19:09 to 19:40 UTC) |
+| Location (indoor / outdoor, city) | indoor. TODO(author): city |
+| Carrier the SIM attached to (PLMN) | 310-260, as Telnyx recorded it for this SIM (`network_seen_*` in `meta.json`). Earlier the same morning the SIM also registered on 311-480 |
+| Radio access technology | EUTRA (LTE) in Telnyx's record of the data session, created 17:57 UTC and not replaced before the run ended. Band not recorded |
+| Signal (RSRP / RSRQ / SINR from Field Test Mode) | not recorded |
+| Router and its firmware | iPhone sharing the Telnyx eSIM through Personal Hotspot **over Wi-Fi** (over USB the phone never handed the Mac an address). TODO(author): iPhone model, iOS version |
+| Device | MacBook Pro (Mac14,9), macOS 26.6.2, Python 3.14.7, OpenSSL 3.6.3 |
+| Ingest endpoint | `https://telemetry-ingest-38c48e0d-a.telnyxcompute.com`. Its name resolves by location: `153.116.17.2` through the hotspot, `66.93.176.101` from the home connection a minute earlier |
+| Other traffic on the link | The Mac ran a packet filter for the session that let only DNS, DHCP, ICMP and the backend's addresses out; without it, earlier the same morning and with the phone as the only route, the Mac's own background traffic was 2.6 MB of upload in 10 s. With it: about 700 bytes in both directions in the 10 s before the first run started |
+
+**How it is known that this went over the Telnyx SIM, and what is not yet known.** Every connection the harness opened left through the phone (`172.20.10.1`); `path_violations` is 0 in both runs and the route did not change. The phone's data line was the Telnyx eSIM: ten minutes before the run a what-is-my-address page opened on the phone named Telnyx as the provider, and the backend's name resolved through the hotspot to a different address than it does from the home connection. What is missing is the SIM's own account of it: `current_billing_period_consumed_data` read 0.0113 MB before, during and after, through 5.09 MB of benchmark traffic. See "Device side against SIM side".
 
 ### Idle control
 
-TODO(author): `summary.md` of the `idle` run. How much did the SIM bill in ten minutes with no telemetry?
+Five minutes, not the ten the method asks for.
+
+SIM-side ground truth (Telnyx Wireless API, `current_billing_period_consumed_data`):
+
+- first reading 0.0113 MB at 2026-12-09T19:09:57.030Z
+- last reading 0.0113 MB at 2026-12-09T19:15:05.460Z
+- delta **0.0 MB** over 12 readings (1 distinct values)
+- the counter did not move while it was being watched, so no SIM / device ratio can be computed from this run (the counter lags; watch longer with --settle, or send more data)
+
+So the question this control exists to answer (what does the SIM bill with no telemetry?) has no answer from this run: the counter did not move for anything.
 
 ### Bytes and latency per strategy
 
-TODO(author): `summary.md` of the `run` run.
+### Run `20261209T191507Z-run` (run)
+
+- Path: **cellular-router**
+- Started 2026-12-09T19:15:12.302Z, finished 2026-12-09T19:40:15.206Z
+- Network, as recorded by Telnyx for this SIM: EUTRA, PLMN 310-260, APN fr5-telnyx-ota-01.mnc210.mcc311.gprs; EUTRA, PLMN 310-260, APN dc2-telnyx-internet-01.mnc210.mcc311.gprs; EUTRA, PLMN 311-480, APN fr5-telnyx-ota-01.mnc210.mcc311.gprs
+- carrier (operator note): 310-260
+- rat (operator note): LTE
+- location (operator note): indoor
+- link (operator note): hotspot-wifi
+- mac_firewall (operator note): only DNS, DHCP, ICMP and the backend's addresses allowed out
+
+Bytes on the wire per request (device side; TLS records, both directions):
+
+| cell | n ok / sent | up p50 | down p50 | total mean | per reading | JSON body | body share |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fresh-b1 | 200 / 200 | 2,152 | 6,909 | 9,063.2 | 9,063.2 | 203.1 | 2.2% |
+| resume-b1 | 200 / 200 | 2,248 | 6,909 | 9,158.3 | 9,158.3 | 204.0 | 2.2% |
+| keepalive-b1 | 200 / 200 | 489 | 358 | 889.4 | 889.4 | 204.0 | 22.9% |
+| fresh-b10 | 50 / 50 | 3,216 | 6,910 | 10,125.4 | 1,012.5 | 1,264.2 | 12.5% |
+| keepalive-b10 | 50 / 50 | 1,562 | 359 | 2,086.2 | 208.6 | 1,276.0 | 61.2% |
+| fresh-b50 | 30 / 30 | 7,986 | 6,910 | 14,898.9 | 298.0 | 6,036.0 | 40.5% |
+| keepalive-b50 | 30 / 30 | 6,322 | 359 | 6,955.1 | 139.1 | 6,036.0 | 86.8% |
+
+Request latency, ms (connection setup included when one was opened):
+
+| cell | n | min | p50 | p95 | p99 | max | TLS handshake p50 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| fresh-b1 | 200 | 506.4 | 848.6 | 1,988.6 | 3,038.2 | 3,119.9 | 279.3 |
+| resume-b1 | 200 | 472.9 | 818.6 | 2,008.2 | 2,912.3 | 5,037.7 | 246.9 |
+| keepalive-b1 | 200 | 225.1 | 335.2 | 1,217.3 | 1,828.6 | 2,488.0 | 240.7 |
+| fresh-b10 | 50 | 492.2 | 755.3 | 1,834.9 | n/a (n < 100) | 2,427.5 | 226.7 |
+| keepalive-b10 | 50 | 234.3 | 352.6 | 1,371.3 | n/a (n < 100) | 1,449.7 | 180.4 |
+| fresh-b50 | 30 | 489.8 | 799.4 | 1,602.6 | n/a (n < 100) | 1,949.5 | 166.8 |
+| keepalive-b50 | 30 | 262.3 | 350.6 | 2,124.5 | n/a (n < 100) | 2,437.7 | 152.1 |
+
+Session resumption was offered on all 200 `resume-b1` requests and accepted on none (`session_reused` is false on every line of `requests.jsonl`), which is why that row costs the same as `fresh-b1`.
 
 ### Idle keep-alive survival
 
-TODO(author): `summary.md` of the `probe` run.
+Not run. The probe takes about 55 minutes and did not fit before the deadline. The consequence is in the cost table: the keep-alive rows assume a connection survives the reporting interval, and how long one survives on this network was not measured. The 200 `keepalive-b1` requests one second apart used a single connection with no retry, which shows only that one second is short enough.
 
 ### Device side against SIM side
 
-TODO(author): the SIM delta, the device-side total, the ratio, and how much of the SIM delta the idle control says was not telemetry.
+SIM-side ground truth (Telnyx Wireless API, `current_billing_period_consumed_data`):
+
+- first reading 0.0113 MB at 2026-12-09T19:15:12.302Z
+- last reading 0.0113 MB at 2026-12-09T19:40:15.198Z
+- delta **0.0 MB** over 35 readings (1 distinct values)
+- device side counted **5.0885 MB** over the same period
+- the counter did not move while it was being watched, so no SIM / device ratio can be computed from this run (the counter lags; watch longer with --settle, or send more data)
+
+The counter was read 35 times over the 25 minutes of the run and its 10-minute settle, and 12 times during the idle control, and returned the same value every time. Either it refreshes on a slower cadence than 30 minutes, or it had not started counting this session. Which of the two is not known at the time of writing; the readings are in `sim.jsonl` in each run folder.
 
 ### The ESP32 against the SIM counter
 
-TODO(author): with the board as the only client of the hotspot, reporting one reading every 10 s for 30 minutes (180 reports): the SIM counter before and after (`./fieldlink state esp32-01 --json`, field `sim.consumed_mb`, read again 10 minutes after stopping), the number of readings the backend accepted in that window, and the quotient in bytes per report. Subtract nothing; put the idle-control rate next to it. This is the only number here measured on the demo device, and it has the SIM counter's resolution, not the harness's.
+TODO(author): not measured in a way that can be reported. The board ran for 30 minutes on the hotspot earlier the same morning (180 readings accepted, none lost), but the phone's data line was then the primary carrier and not the Telnyx eSIM, so that run is not cellular evidence for this SIM and is not counted here.
 
 ### Cost per device per month
 
-TODO(author): the projection table from `bench report`, with the rate you used and where it came from.
+Projected monthly data per device, one reading per report. SIM/device ratio applied: 1 (none measured; device-side bytes only). Rate: no rate supplied, so no dollar figures.
+
+A keep-alive row is only achievable at intervals shorter than the idle time a connection survives on this network (see the probe run); beyond that, every report pays for a new handshake and the fresh or resume row applies.
+
+| cell | interval, s | reports / month | MB / month | USD / month |
+|---|---:|---:|---:|---:|
+| fresh-b1 | 10 | 259,200 | 2,349.2 | n/a |
+| fresh-b1 | 60 | 43,200 | 391.5 | n/a |
+| fresh-b1 | 300 | 8,640 | 78.31 | n/a |
+| fresh-b1 | 900 | 2,880 | 26.1 | n/a |
+| fresh-b1 | 3,600 | 720 | 6.53 | n/a |
+| resume-b1 | 10 | 259,200 | 2,373.8 | n/a |
+| resume-b1 | 60 | 43,200 | 395.6 | n/a |
+| resume-b1 | 300 | 8,640 | 79.13 | n/a |
+| resume-b1 | 900 | 2,880 | 26.38 | n/a |
+| resume-b1 | 3,600 | 720 | 6.59 | n/a |
+| keepalive-b1 | 10 | 259,200 | 230.5 | n/a |
+| keepalive-b1 | 60 | 43,200 | 38.42 | n/a |
+| keepalive-b1 | 300 | 8,640 | 7.68 | n/a |
+| keepalive-b1 | 900 | 2,880 | 2.56 | n/a |
+| keepalive-b1 | 3,600 | 720 | 0.64 | n/a |
+
+No rate was supplied, so there are no dollar figures: megabytes per month are what was measured, and they are device-side bytes with no SIM-side correction.
 
 ## What the results mean
 
-> **TODO(author):** write this after the run. Answer, with the measured numbers: Was the hypothesis right? What interval and connection strategy would you ship for this use case? What did the SIM bill that the device-side counter never saw? What surprised you?
+> **TODO(author):** draft, written from the numbers above. Check every line, put it in your own words, then delete this marker.
+
+The hypothesis held. A report with one reading is 9,063 bytes on the wire when it opens its own connection, and 203 of those bytes are the reading: 2.2%. The same report on a connection that is already open is 889 bytes, a tenth. Nothing about the encoding of the reading can move the number that far.
+
+Batching is the second lever and it compounds with the first. Ten readings in one request on a fresh connection cost 1,013 bytes each; fifty on a kept-alive connection cost 139 each, 65 times less than one reading per fresh connection.
+
+Session resumption bought nothing on this path: the server accepted none of 200 resumed sessions, so a device that reconnects for every report pays for a full handshake every time whatever it offers.
+
+Latency follows the same split: 849 ms at the median for a report that opens a connection, 335 ms on an open one, with 95th percentiles of 2.0 s and 1.2 s.
+
+For this use case (a temperature reading that matters within a minute or two), a fresh connection every 60 s is 392 MB a month per device, which fits under the 512 MB limit on this SIM group with little room; every 10 s is 2,349 MB and does not fit. A report every 5 minutes is 78 MB. The ESP32 firmware opens a new connection per report because an open TLS session costs it memory it does not have (README, "Memory budget"), so for that device the fresh rows are the ones that apply, and batching several readings into one request every few minutes is the change that would cut its data most.
+
+What the SIM billed that the device never saw is the question this run could not answer: the SIM's counter did not move in the half hour it was watched.
 
 ## Threats to validity, and limits
 
