@@ -2,6 +2,7 @@
 
 import json
 import random
+import threading
 import time
 
 import pytest
@@ -345,9 +346,22 @@ def test_run_loop_samples_sends_and_stops(tmp_path):
 def test_a_blocked_send_does_not_stop_the_sampler(tmp_path):
     # A dead zone: every send hangs for a while and then fails. Sampling is on
     # its own thread, so the readings for that stretch exist and are queued.
+    #
+    # The proof is that the sampler takes readings while a send is in progress.
+    # Each side waits on the other, not on the clock, so a slow machine changes
+    # how long the test takes and not what it shows. (It used to assert that ten
+    # samples took under a second, which a loaded CI runner did not manage.)
+    send_in_progress = threading.Event()
+    taken_during_send = []
+
     class Stuck(FakeUplink):
         def post(self, path, body, headers=None):
-            time.sleep(0.25)
+            seen = len(sensor.read_at)
+            send_in_progress.set()
+            give_up = time.monotonic() + 10
+            while len(sensor.read_at) < min(seen + 2, 10) and time.monotonic() < give_up:
+                time.sleep(0.005)
+            taken_during_send.append(len(sensor.read_at) - seen)
             raise TransportError("connect", "timed out")
 
     class Timed(FakeSensor):
@@ -356,6 +370,10 @@ def test_a_blocked_send_does_not_stop_the_sampler(tmp_path):
             self.read_at = []
 
         def read(self):
+            if self.read_at:
+                # Every reading after the first waits until a send has begun, so
+                # the first send is certain to have readings still to come.
+                send_in_progress.wait(10)
             self.read_at.append(time.monotonic())
             return super().read()
 
@@ -365,9 +383,8 @@ def test_a_blocked_send_does_not_stop_the_sampler(tmp_path):
     agent.run(max_samples=10)
     assert agent.stats["samples"] == 10
     assert store.pending() == 10  # nothing got through, nothing was lost
-    # 10 samples at 20 ms is about 0.2 s of sampling. A sampler waiting its turn
-    # behind each 0.25 s send would have needed over 2 s for them.
-    assert sensor.read_at[-1] - sensor.read_at[0] < 1.0
+    # A sampler waiting its turn behind the send could not have taken any.
+    assert taken_during_send[0] >= 2
 
 
 def test_a_sampler_that_dies_takes_the_agent_down_instead_of_leaving_it_sending_nothing(tmp_path):
