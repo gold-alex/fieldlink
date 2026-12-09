@@ -242,6 +242,7 @@ class HttpTransport:
 
     _enomem_count = 0
     _heap_logged = False
+    _ca = None  # flapp.CaChooser, shared by every transport instance for the life of the boot
 
     def __init__(self, cfg, log=None):
         self.cfg = cfg
@@ -259,7 +260,9 @@ class HttpTransport:
 
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
             ctx.verify_mode = ssl.CERT_REQUIRED
-            ctx.load_verify_locations(cfg["ca_file"])
+            if HttpTransport._ca is None:
+                HttpTransport._ca = flapp.CaChooser(cfg["ca_file"], cfg.get("ca_fallback", ""))
+            ctx.load_verify_locations(HttpTransport._ca.current())
         t0 = time.ticks_ms()
         sock = None
         try:
@@ -277,6 +280,7 @@ class HttpTransport:
                 try:
                     sock = ctx.wrap_socket(sock, server_hostname=host)
                     HttpTransport._enomem_count = 0
+                    HttpTransport._ca.ok()
                     if not HttpTransport._heap_logged and self.log is not None:
                         # Once per boot, with the first session still open: the low-water marks a
                         # normal handshake leaves, to compare with the ones logged at a failure.
@@ -321,13 +325,19 @@ class HttpTransport:
                             import machine
 
                             machine.reset()
-                    elif self.log is not None:
-                        # mbedTLS reports a signature check that could not be completed the same
-                        # way as a bad signature, so record how low the system heap has been.
-                        try:
-                            self.log("warn", "tls_failed_heap", {"idf": _idf_regions()})
-                        except Exception:
-                            pass
+                    else:
+                        if self.log is not None:
+                            # mbedTLS reports a signature check that could not be completed the
+                            # same way as a bad signature, so record how low the heap has been.
+                            try:
+                                self.log("warn", "tls_failed_heap", {"idf": _idf_regions()})
+                            except Exception:
+                                pass
+                        if isinstance(e, ValueError):
+                            # A failed certificate check (this port raises ValueError for it).
+                            switched = HttpTransport._ca.failed()
+                            if switched is not None and self.log is not None:
+                                self.log("warn", "ca_switch", {"to": switched})
                     raise flapp.TransportError("tls", f"handshake with {host}: {e}", errno=err) from e
             auth = flcore.auth_header(cfg["device_secret"], cfg["device_id"], cfg["device_kid"], body)
             head = flapp.request_head(path, host, auth, len(body))

@@ -1,1 +1,3 @@
 board.log
+# CA files are fetched per ingest host by scripts/esp32-ca.py
+*.pem

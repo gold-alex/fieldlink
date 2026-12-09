@@ -135,6 +135,14 @@ def load_config(path=CONFIG_PATH):
                 f"ca_file {cfg['ca_file']} is not on the board: TLS verification for {host} needs that CA chain "
                 "(README: how to obtain it)"
             ) from None
+        if cfg.get("ca_fallback"):
+            try:
+                os.stat(cfg["ca_fallback"])
+            except OSError:
+                raise ValueError(
+                    f"ca_fallback {cfg['ca_fallback']} is not on the board (remove the setting or copy the file)"
+                ) from None
+    cfg.setdefault("ca_fallback", "")
     cfg.setdefault("expected_gateway", "172.20.10.1")
     cfg.setdefault("interval_s", 30)
     cfg.setdefault("allow_insecure_http", False)
@@ -152,6 +160,41 @@ def load_config(path=CONFIG_PATH):
 # pays the whole socket timeout against a server that does not close
 # promptly -- and, worse, reads past the head into the body.
 # ---------------------------------------------------------------------------
+
+
+class CaChooser:
+    """Which CA file the next TLS handshake trusts.
+
+    On this board a handshake has only a few kB of system heap to spare, and how much it needs
+    depends on the trust anchor: verifying up to a 4096-bit root costs two more RSA-4096 signature
+    checks than stopping at the intermediate that issued the server's certificate. So ``ca_file``
+    should be that intermediate (cheap, but the CA replaces intermediates when it likes) and
+    ``ca_fallback`` the root (dear, but stable). After ``after`` consecutive verification failures
+    the chooser moves to the other file and stays there until that one fails the same way, so a
+    rotated intermediate costs a few retries rather than the uplink. Both files are trust anchors
+    the operator chose; verification is never skipped.
+    """
+
+    def __init__(self, primary, fallback="", after=2):
+        self.files = [primary] + ([fallback] if fallback and fallback != primary else [])
+        self.after = after
+        self.i = 0
+        self.fails = 0
+
+    def current(self):
+        return self.files[self.i]
+
+    def ok(self):
+        self.fails = 0
+
+    def failed(self):
+        """Record one failed certificate check. Returns the file switched to, or None."""
+        self.fails += 1
+        if self.fails < self.after or len(self.files) < 2:
+            return None
+        self.fails = 0
+        self.i = (self.i + 1) % len(self.files)
+        return self.files[self.i]
 
 
 def request_head(path, host, auth, body_len):

@@ -85,13 +85,19 @@ done
 "$MP" connect "$PORT" fs cp "$CFG" ":config.json" >/dev/null
 echo "deploy: copied config.json (contents not printed)"
 
-CA="$(python3 -c 'import json,sys,os; print(os.path.basename(json.load(open(sys.argv[1])).get("ca_file","")))' "$CFG")"
-if [[ -n "$CA" && -f "$ESP32/$CA" ]]; then
-  "$MP" connect "$PORT" fs cp "$ESP32/$CA" ":$CA" >/dev/null
-  echo "deploy: copied $CA"
-else
-  echo "deploy: WARNING: no local CA file at device/esp32/$CA - if ingest_url is https and the board does" >&2
-  echo "deploy: WARNING: not already have it, TLS verification will fail at boot (see README)" >&2
-fi
+# CA files named by the config: ca_file (required for https) and ca_fallback (optional).
+while IFS= read -r CA; do
+  [[ -n "$CA" ]] || continue
+  if [[ -f "$ESP32/$CA" ]]; then
+    "$MP" connect "$PORT" fs cp "$ESP32/$CA" ":$CA" >/dev/null
+    echo "deploy: copied $CA"
+  else
+    echo "deploy: WARNING: no local CA file at device/esp32/$CA - if ingest_url is https and the board does" >&2
+    echo "deploy: WARNING: not already have it, the agent stops at boot (scripts/esp32-ca.sh fetches both files)" >&2
+  fi
+done < <(python3 -c 'import json,sys,os
+c = json.load(open(sys.argv[1]))
+for k in ("ca_file", "ca_fallback"):
+    print(os.path.basename(c.get(k) or ""))' "$CFG")
 
 echo "deploy: done. Run: $MP connect $PORT run device/esp32/selftest.py   # or reset the board to start main.py"

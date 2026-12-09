@@ -416,3 +416,51 @@ def test_load_config_rejects_plain_http_without_the_flag(tmp_path):
     )
     with pytest.raises(ValueError, match="allow_insecure_http"):
         flapp.load_config(str(path))
+
+
+def _tls_config(tmp_path, **extra):
+    cfg = {
+        "wifi_ssid": "s",
+        "wifi_password": "p",
+        "ingest_url": "https://ingest.example/v1/telemetry",
+        "device_id": "esp32-01",
+        "device_kid": "k1",
+        "device_secret": "ab" * 32,
+        "ca_file": str(tmp_path / "ca-issuer.pem"),
+    }
+    cfg.update(extra)
+    (tmp_path / "ca-issuer.pem").write_text("issuer")
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(cfg))
+    return str(path)
+
+
+def test_load_config_ca_fallback_is_optional_and_must_exist_when_named(tmp_path):
+    assert flapp.load_config(_tls_config(tmp_path))["ca_fallback"] == ""
+    with pytest.raises(ValueError, match=r"ca_fallback .* is not on the board"):
+        flapp.load_config(_tls_config(tmp_path, ca_fallback=str(tmp_path / "ca.pem")))
+    (tmp_path / "ca.pem").write_text("root")
+    cfg = flapp.load_config(_tls_config(tmp_path, ca_fallback=str(tmp_path / "ca.pem")))
+    assert cfg["ca_fallback"].endswith("ca.pem")
+
+
+def test_ca_chooser_moves_to_the_other_file_only_after_consecutive_failures():
+    ca = flapp.CaChooser("issuer.pem", "root.pem")
+    assert ca.current() == "issuer.pem"
+    # One failed check is the kind this board produces by itself now and then: stay put.
+    assert ca.failed() is None and ca.current() == "issuer.pem"
+    ca.ok()
+    assert ca.failed() is None  # the count started again after the success
+    assert ca.failed() == "root.pem" and ca.current() == "root.pem"
+    # It stays on the fallback through successes and single failures...
+    ca.ok()
+    assert ca.failed() is None and ca.current() == "root.pem"
+    # ...and goes back only when the fallback fails the same way (the root was replaced instead).
+    assert ca.failed() == "issuer.pem" and ca.current() == "issuer.pem"
+
+
+def test_ca_chooser_with_one_file_never_switches():
+    for ca in (flapp.CaChooser("ca.pem"), flapp.CaChooser("ca.pem", "ca.pem"), flapp.CaChooser("ca.pem", "")):
+        for _ in range(5):
+            assert ca.failed() is None
+        assert ca.current() == "ca.pem"
