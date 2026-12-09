@@ -32,7 +32,7 @@ What has been verified, and where:
 
 | Claim | How it is checked | State |
 |---|---|---|
-| Ingest handles duplicates, out-of-order, bursts and malformed input | 366 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
+| Ingest handles duplicates, out-of-order, bursts and malformed input | 367 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
