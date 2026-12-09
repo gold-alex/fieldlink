@@ -20,7 +20,7 @@ There are two device implementations that speak the same protocol. The **ESP32 f
 
 ## Status
 
-> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the traffic carried the SIM's own session address and left through Telnyx's network, and the SIM's data counter had not caught up when this was written.
+> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the traffic carried the SIM's own session address and left through Telnyx's network, while the SIM's data counter barely moved (573 bytes in the session).
 
 | | |
 |---|---|
@@ -35,7 +35,7 @@ What has been verified, and where:
 | Ingest handles duplicates, out-of-order, bursts and malformed input | 367 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
-| Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
+| Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's live data session, and the source address of traffic through the hotspot matched against the SIM's connectivity log (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. Not run: the keep-alive probe. Not available: a SIM-side byte count to compare with (the counter did not move while watched) |
 
 ## Try it in five minutes, with no hardware and no account
@@ -107,8 +107,8 @@ Both commands work unchanged against a deployed backend: point the three variabl
 4. Settings → Cellular → Cellular Data → choose the Telnyx line, and turn **Allow Cellular Data Switching off**. With it on, the phone quietly uses your everyday line whenever the Telnyx line has no data, and the telemetry leaves over the wrong SIM without anything on the laptop changing.
 5. On the Telnyx line, set Data Mode to **Low Data Mode**. The phone sends its own traffic over the same SIM, and this keeps it small.
 6. Make sure the phone itself is **not joined to a Wi-Fi network** (forget the network or turn Auto-Join off for it). Personal Hotspot only ever shares the cellular connection, never the phone's Wi-Fi, so this is for the record and for the brief, which asks for Wi-Fi off; the Wi-Fi radio has to stay on to host the hotspot for the ESP32.
-7. Settings → Personal Hotspot → Allow Others to Join, and turn **Maximize Compatibility on** (the ESP32 is 2.4 GHz only). Settings → General → About → Name: plain ASCII, no apostrophe. iOS writes "Alex's iPhone" with a curly apostrophe, and that network name is one many ESP32 Wi-Fi stacks cannot join.
-8. Only for the laptop agent and the benchmark: connect the phone to the laptop with a cable and tap Trust. An "iPhone USB" service appears in System Settings → Network. Turn the laptop's **Wi-Fi off** and unplug Ethernet, so the phone is its only network.
+7. Settings → Personal Hotspot → Allow Others to Join, and turn **Maximize Compatibility on** (the ESP32 is 2.4 GHz only). Settings → General → About → Name: plain ASCII, no apostrophe. iOS writes a name like "Sam's iPhone" with a curly apostrophe, and that network name is one many ESP32 Wi-Fi stacks cannot join.
+8. Only for the laptop agent and the benchmark: make the phone the laptop's only network, by joining the hotspot's Wi-Fi with Ethernet unplugged, or by cable with Wi-Fi off (an "iPhone USB" service appears in System Settings → Network). On the Telnyx line used here the cable never handed the Mac an address and the benchmark ran over the hotspot's Wi-Fi. Either way, stop the laptop's own background traffic first: with the phone as its only route this Mac sent 2.6 MB in ten seconds.
 
 > **Check which line carries the data.** On a dual-SIM phone the hotspot comes up, the board joins it and the Telnyx SIM shows a live data session while the phone's other line carries every byte. That happened here for a whole morning. After step 5, open a what-is-my-address page on the phone with Wi-Fi off: the provider it names should be Telnyx. The full account is in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md).
 
@@ -178,7 +178,7 @@ Open the dashboard URL from `.env`, paste the admin token, and the device is the
 
 `scripts/esp32-wifi.sh` moves the board between networks (bench Wi-Fi and the hotspot) without a redeploy.
 
-**A laptop as the device instead.** The CPython agent needs no board: on a Mac its sensor is the battery controller (pack temperature, charger contact, charge, current), on Linux the `linux_sysfs` driver. Tether the laptop to the phone by USB, then:
+**A laptop as the device instead.** The CPython agent needs no board: on a Mac its sensor is the battery controller (pack temperature, charger contact, charge, current), on Linux the `linux_sysfs` driver. Put the laptop on the phone's hotspot as in step 8, then:
 
 ```bash
 ./fieldlink provision mbp-field-01 --sim <sim_card_id> >> .env
@@ -194,7 +194,7 @@ Two independent checks and one manual condition, because "it works" does not pro
 
 1. **On the device:** the ESP32 has one network interface and joins one network. Before every send its gateway guard compares that network's gateway with `expected_gateway` (`172.20.10.1` on every iPhone hotspot) and refuses to transmit on a mismatch: readings queue in flash and the log says `path_blocked`. The laptop agent has more ways to go wrong, so its `--require-cellular` does more: it reads the default route before every send and refuses to transmit unless the gateway is the hotspot's (`--cellular-gateway` for another router). If the laptop wanders back to Wi-Fi, readings queue instead of leaking out the wrong way. The default route only speaks for IPv4 and for the instant it was read, so with the guard on the agent also resolves IPv4 addresses only (macOS keeps a separate IPv6 default route, which can still point at home Wi-Fi) and checks every connection after opening it: its source address must be the one this machine holds on the link to the phone, or it is closed before any telemetry is written. A VPN or a reconnect in the middle of a request cannot carry a reading out another way.
 2. **On the phone:** it is joined to no Wi-Fi network, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
-3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
+3. **On the SIM:** `live_data_session` is `connected` and, given time, the SIM's data counter moves. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. Neither is proof by itself: on a dual-SIM phone the session stays up while the other line carries the data, and in the session recorded here the counter rose by about 570 bytes in an hour of real traffic. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
 The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. What settled it in practice was the source address: traffic through the hotspot arrives from the address in the SIM's own connectivity log. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular", has the run.
 
@@ -486,11 +486,11 @@ What keeps it from happening again, in the order it acts:
 
 The firmware modules are precompiled with `mpy-cross` because compiling `flcore.py` on the board alone takes 59 kB of system heap. Batches are at most 20 readings per request.
 
-> None of this has run over the cellular SIM yet. The board has run against the local backend and against the deployed ingest function with TLS verification on, both over lab Wi-Fi, so this section describes behaviour and how to reproduce it; it reports no cellular result.
+> The board has run against the local backend, against the deployed ingest function over lab Wi-Fi, and on 2026-12-09 for 20 minutes over the Telnyx eSIM, always with TLS verification on. The measurements in this section are from the Wi-Fi runs; the run over the SIM is in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) and [BENCHMARK.md](BENCHMARK.md).
 
 ## Cost and reporting interval
 
-On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, compared against what the SIM was billed, and projected onto reporting intervals.
+On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, set beside the SIM's own data counter (which barely moved in the session recorded), and projected onto reporting intervals.
 
 Measured over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)): one reading sent on its own HTTPS connection is 9,063 bytes on the wire, of which 203 are the reading. On a connection that is already open the same report is 889 bytes, and fifty readings batched on an open connection cost 139 bytes each. At one report a minute on a fresh connection a device uses about 392 MB a month, which only just fits this SIM group's 512 MB limit; at one every five minutes it is 78 MB. For a sensor like this one, where a reading matters within minutes and not seconds, the recommendation is to sample often, batch, and report every few minutes.
 

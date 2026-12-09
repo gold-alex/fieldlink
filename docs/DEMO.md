@@ -2,7 +2,7 @@
 
 Ten minutes, live, on the real device and the real SIM. Each step says what to do, what should appear, and what it demonstrates. Steps 1 to 7 are the required demo; 8 and 9 are there if time allows.
 
-> **Not yet rehearsed end to end over the SIM.** Each "expect" below is what the code is built to do, and what the deployed backend did with the board on Wi-Fi and under the simulator. Step 5 depends on the phone (see the note there) and is the one to try first.
+> **Not yet rehearsed end to end over the SIM.** Each "expect" below is what the code is built to do, and what the deployed backend did with the board on Wi-Fi, for 20 minutes over the SIM, and under the simulator. Step 5 depends on the phone (see the note there) and is the one to try first.
 
 ## Before the call
 
@@ -28,7 +28,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 **Do (T3):** `./fieldlink sim-sessions esp32-01`
 
-**Expect:** the newest row is a `data` session on APN `data00.telnyx`, with the radio technology and the network (MCC-MNC) the phone is attached to.
+**Expect:** recent rows of type `data` on a Telnyx APN, with the radio technology and the network (MCC-MNC) the phone is attached to. The network names the APN its own way (`dc2-telnyx-internet-01.mnc210.mcc311.gprs` on the day), not the `data00.telnyx` typed into the phone.
 
 **Say:** the sensor is a BME280 on an ESP32 dev board. The agent refuses to send unless its Wi-Fi gateway is the configured hotspot address — that is the gateway guard, this board's version of `--require-cellular`. That table is not mine: it is what the Telnyx core recorded for this SIM, and it is the only way to read the radio side when the modem is a phone.
 
