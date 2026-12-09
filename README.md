@@ -354,7 +354,7 @@ So the three cases the challenge asks about are separated like this:
 
 - **(a) the device went silent:** canary passes, SIM is `enabled` with data left and a live session, last reading is older than the threshold → `device_silent`.
 - **(b) ingest broke:** canary fails → `ingest_down`, for every device at once. The dashboard header shows it without opening any device.
-- **(c) the SIM is disabled or out of data:** canary passes, SIM is `disabled` / `standby` / `data_limit_exceeded` → `sim_not_enabled` or `sim_data_exhausted`.
+- **(c) the SIM is disabled or out of data:** canary passes, SIM is `disabled` / `standby` / `data_limit_exceeded` → `sim_not_enabled` or `sim_data_exhausted`. (Seen on the real SIM for `disabled`. Listing `standby` here is a mistake found in the demo rehearsal: a SIM in `standby` can still connect. See "Limits and known gaps".)
 
 The "within a minute" part comes from the actor's own alarm. Every reading re-arms it for `expected_interval_s × offline_after_missed + 5 s` (35 s by default). If it fires, the actor marks the device offline and records the event with nothing calling in, so staleness is detected by the backend rather than by someone noticing a flat chart.
 
@@ -552,6 +552,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
 - **One region, one SIM, one device.** Nothing here has been run as a fleet.
+- **Found in the demo rehearsal over the SIM (2026-12-09, after submission) and not yet fixed.** (1) When the Wi-Fi link drops, the ESP32 firmware stops its agent and restarts to rejoin, and takes no readings until it is back: readings already taken are kept and delivered, but the outage is a hole in time. (2) A restart in the middle of a sensor read can leave the BME280 holding the I2C bus; the firmware then loops on `SensorError` until the board loses power. (3) `diagnose` reports a silent device on a `standby` SIM as `SIM_NOT_ENABLED`, but on Telnyx a `standby` SIM can connect and is set back to `enabled` when it does. (4) One reading of 11.3 °C appeared among readings of 20 to 23 °C and has not been explained. [docs/DEMO.md](docs/DEMO.md) has what was seen.
 - **The ESP32 has little memory to spare for TLS.** A handshake takes 40-49 kB of the roughly 63 kB of system heap the firmware keeps for it, and the Wi-Fi driver's receive buffers come out of the same heap, so a handshake can still fail when the two coincide. Such a failure is retried one to three seconds later and no reading is lost. The memory budget above says what was measured and what the firmware does about it. The optional hardware watchdog (`watchdog`, 120 s) is off by default, so a request that stalls is bounded by the network stack's own timeout, which was 201 s the one time it was observed.
 
 ## AI tooling
