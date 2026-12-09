@@ -34,7 +34,7 @@ What has been verified, and where:
 |---|---|---|
 | Ingest handles duplicates, out-of-order, bursts and malformed input | 366 backend tests; 13 simulator scenarios (117 assertions) against the two function entry points | passing locally and in CI |
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
-| The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 15 scenarios, 94 checks, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
+| The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's data counter and its live data session (see "How you know it really went over cellular") | TODO(author) |
 | Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | TODO(author): methodology and harness are final, results are not in yet |
 
@@ -268,11 +268,11 @@ curl -s -X POST "$INGEST_URL/v1/telemetry" -H "Authorization: TLM1 $DEVICE_ID:k1
 
 HMAC with a shared secret was chosen over mTLS or signed JWTs because it runs on anything (a microcontroller can compute HMAC-SHA256), costs 43 bytes per request, and needs no certificate lifecycle on the device. The trade-off is that the backend can forge device messages; for a single-tenant fleet that is acceptable.
 
-## MQTT over WebSocket (local backend only so far)
+## MQTT over WebSocket
 
 The same envelopes can be published over MQTT 3.1.1 carried in a WebSocket, on `GET /v1/mqtt` of the ingest function. There is no broker: the connection ends in the device's own `Device` actor and every PUBLISH goes through the same validation, reducer, counters and log line as a POST (the log line says `"transport":"mqtt"`).
 
-**This path has been exercised against the local backend only.** It has not been deployed and has not run on Telnyx Edge Compute; the HTTPS path is the one the deployed functions and the ESP32 use. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-mqtt-path) lists what was confirmed from the platform documentation and SDK and what is still an assumption.
+**Deployed, and exercised on Telnyx Edge Compute from the simulator only.** On 2026-12-09 `./fieldlink sim mqtt` passed 35 of 35 checks against the live functions, three runs out of three, from a laptop on an ordinary internet connection (not over the SIM). The ESP32 and the laptop agent's send loop use HTTPS. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-mqtt-path) lists what has now been observed on the platform and what still rests on its documentation.
 
 The WebSocket handshake is authenticated in the TLM1 form, signing one line instead of a body, with a key derived from the device secret for the handshake alone:
 
@@ -535,7 +535,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 - **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the behaviour of the shared actor are only real on Telnyx. What has been checked without an account: the manifests and both entry points build with the real `telnyx-edge` bundler (`telnyx-edge dev --generate-only`), the built ingest bundle resolves its bindings through `@telnyx/edge-runtime`, and the SIM fields the code reads match the types in the `telnyx` SDK the binding returns.
 - **A phone is a noisy router.** The iPhone uses the same SIM for its own traffic, which makes SIM-side byte accounting harder than with a dedicated modem. BENCHMARK.md treats this as its main threat to validity.
-- **The MQTT path has not run on the platform.** `GET /v1/mqtt` is tested against the local actor runtime, where a WebSocket is modelled from the platform's documentation and the SDK source. Whether the actor can read KV directly (which decides how quickly a config change reaches an open connection: 15 seconds, or the life of the connection) is not settled by the documentation and is logged at run time. Neither the ESP32 firmware nor the laptop agent's normal send loop uses MQTT; only the simulator scenario does.
+- **The MQTT path has run on the platform from the simulator only.** Neither the ESP32 firmware nor the laptop agent's normal send loop uses it. Observed on the deployed functions: the signed handshake and its refusals, PUBACK and replies, duplicates across both transports, takeover (4004), topic refusal (4003), the 10 s CONNECT deadline (4000), and revocation on an open connection (a disabled device was cut with 4005 after 32 s, which also shows the actor reads the registry in KV itself, so a config change reaches an open connection as fast as it reaches HTTPS). Not exercised there: the 3,600 s connection limit, a deploy cutting sockets, the frame and queue limits. Lines the actor logs do not show up in `telnyx-edge logs`, so on the platform the MQTT path is visible through the front door's `mqtt_upgrade` line and the device's state, not through per-publish log lines.
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
 - **The dashboard polls** every two seconds and keeps the admin token in `sessionStorage`. It is an operator tool, not a public page.
 - **One region, one SIM, one device.** Nothing here has been run as a fleet.

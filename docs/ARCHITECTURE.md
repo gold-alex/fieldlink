@@ -17,7 +17,7 @@ The README says what the system does. This file records why it is shaped this wa
 
 A device can also send telemetry as MQTT 3.1.1 carried in a WebSocket, to `GET /v1/mqtt` on `telemetry-ingest`. There is no broker anywhere: the connection ends in that device's own `Device` actor, and each PUBLISH goes through the same code as an HTTPS POST.
 
-**Where this has run.** Against the local backend only: the real entry point and the real actor class on the in-memory actor runtime in `edge/local`, with the `ws` package standing in for the platform's socket, driven by the vitest suites and by `./fieldlink sim mqtt`. It has not been deployed, and nothing in this section has been exercised on Telnyx Edge Compute. "Confirmed and assumed" below separates what was read in the platform documentation or the installed SDK from what was not settled by either.
+**Where this has run.** Against the local backend: the real entry point and the real actor class on the in-memory actor runtime in `edge/local`, with the `ws` package standing in for the platform's socket, driven by the vitest suites and by `./fieldlink sim mqtt`. And on Telnyx Edge Compute, from the simulator only: on 2026-12-09 `./fieldlink sim mqtt` passed 35 of 35 checks against the deployed functions in three runs out of three, and two one-off probes checked revocation on an open connection and the CONNECT deadline. All of it from a laptop on an ordinary internet connection, not over the SIM. "Confirmed and assumed" below says, row by row, what was observed there and what still rests on the documentation or the installed SDK.
 
 One publish, start to finish:
 
@@ -75,7 +75,7 @@ Close codes, all sent with a human-readable reason:
 
 `MqttUplink` implements the right-hand column: after a close with any 4000-4005 code it raises `UplinkStopped` and goes on raising it, without opening a connection, until the caller calls `resume()`; after the platform's codes it leaves reconnecting, and the backoff, to its caller.
 
-**Confirmed and assumed.** Nothing here has been observed on the deployed platform.
+**Confirmed and assumed.** "Observed" means seen on the deployed functions on 2026-12-09.
 
 | | Basis |
 |---|---|
@@ -83,11 +83,13 @@ Close codes, all sent with a human-readable reason:
 | The function forwards an upgrade with `stub.fetch(request)` and must return the result as it is: it is an opaque handoff object redeemed by identity, not a `Response` | Installed SDK source (`@telnyx/edge-runtime` 0.16.2) |
 | Request headers the function sets reach `webSocket()`'s `req`, with hop-by-hop, `sec-websocket-*` and `x-tlnx-*` headers removed and values limited to printable ASCII | SDK source and the documented limits table |
 | Frames are dispatched one at a time, serialised with RPCs and alarms; a throwing handler closes 1011 and its writes are not committed; limits and close codes as listed above | Platform documentation |
-| An actor has no timer but its one alarm ("time passing alone runs nothing"), and `webSocket()` may read and set it when a socket is accepted | Platform documentation (the alarm-driven broadcast example). The CONNECT deadline relies on it. |
-| The first subprotocol a client offers is echoed, and the actor sees it as `ws.protocol` | Platform documentation. The actor logs it and does not enforce it. |
+| An actor has no timer but its one alarm ("time passing alone runs nothing"), and `webSocket()` may read and set it when a socket is accepted | Platform documentation (the alarm-driven broadcast example). The CONNECT deadline relies on it. Observed: a socket that authenticated and sent nothing was closed with 4000 after 10.0 s, and the same device was still marked offline by the watchdog afterwards. |
+| The first subprotocol a client offers is echoed, and the actor sees it as `ws.protocol` | Platform documentation. Observed from the client side: `mqtt` was echoed. The actor does not enforce it. |
 | A socket frame is not held for the turn's commit | Platform documentation. This is the durability caveat above, not an assumption in the code's favour. |
-| `FLEET_KV` is readable from inside the actor | **Not settled.** The documentation says `this.env` holds "your bindings" and shows actors reading secrets; it does not show an actor reading KV. The code works either way and logs which. |
-| The function receives a WebSocket upgrade on an ordinary route and the client's `Authorization` and custom headers arrive intact | Implied by the documented front-door pattern; not observed. |
+| `FLEET_KV` is readable from inside the actor | The documentation does not settle it (`this.env` holds "your bindings"; the examples read secrets, never KV). Observed: it is readable. A device disabled through the fleet API while it held an open connection kept being acknowledged for 26 s and was closed with 4005 at its next publish, 32 s after the change; nothing was stored after that. Without KV in the actor that connection would have stayed up. The code still works either way. |
+| The function receives a WebSocket upgrade on an ordinary route and the client's `Authorization` and custom headers arrive intact | Implied by the documented front-door pattern. Observed: signed handshakes are accepted and badly signed, stale and wrongly keyed ones get the uniform 401. |
+
+**One thing the platform did not do.** Lines the actor writes with `console.log` (`mqtt_open`, the per-publish ingest line with `config_src`, `device_event`) did not appear in `telnyx-edge logs telemetry-ingest`: 229 lines covering two MQTT runs and the slow simulator scenarios held only the function's own `ingest` and `mqtt_upgrade` lines. So `config_src` could not be read there, and which view the actor has was established by the revocation probe above instead.
 
 ## Decisions
 
