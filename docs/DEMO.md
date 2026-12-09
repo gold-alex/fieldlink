@@ -2,7 +2,7 @@
 
 Ten minutes, live, on the real device and the real SIM. Each step says what to do, what should appear, and what it demonstrates. Steps 1 to 7 are the required demo; 8 and 9 are there if time allows.
 
-> **Rehearsed in parts over the SIM, not yet end to end in one sitting.** On 2026-12-09 the board reported over the Telnyx SIM for 20 minutes, and in a later run came back by itself from a 15-second Airplane Mode toggle with nothing lost (step 5; the note there says what it logged). The other "expect" lines are what the code is built to do and what the deployed backend did with the board on Wi-Fi and under the simulator.
+> **Rehearsed over the SIM on 2026-12-09, 22:05 to 22:30 UTC, after the submission was sent.** Steps 1 to 6 and 8 were run on the real board, phone and SIM; step 7 is spoken and step 9 was not run. The rehearsal changed four things in this script, each marked "From the rehearsal" below: step 6 used the wrong SIM action, step 5 claimed more than the firmware does, the sensor warms itself at a 5 s interval, and the board can come up with a hung sensor. The board's log is in [`bench/results/20261209T220551Z-demo-rehearsal/`](../bench/results/20261209T220551Z-demo-rehearsal/).
 
 ## Before the call
 
@@ -10,6 +10,8 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 - [ ] iPhone: Telnyx eSIM is the data line, Allow Cellular Data Switching off, not joined to any Wi-Fi network (leave the Wi-Fi radio itself on: the hotspot needs it to serve the ESP32), Personal Hotspot on, "Maximize Compatibility" on, renamed to plain ASCII, charged. (With switching on, step 5 fails silently: the phone moves to your other line and readings keep arriving.)
 - [ ] ESP32: plugged into the laptop's USB port, which powers it and carries the serial log (this dev board has one USB port for both), BME280 wired VIN→3V3, GND→GND, SCK→GPIO 22, SDI→GPIO 21, firmware flashed with `expected_gateway` set to `172.20.10.1`.
 - [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The laptop is not in the telemetry path: the USB cable gives the board power and gives you its log, nothing else. (On a battery pack the board runs the same, but then there is no T1: show the dashboard and T2 instead.)
+- [ ] The phone is on the Settings → Personal Hotspot screen before the board gets power, and stays there. From the rehearsal: with the phone elsewhere the board logged `wifi_join_failed` for minutes and joined within seconds of that screen being opened.
+- [ ] From the rehearsal: opening the serial port in T1 restarts the board. If it then loops on `SensorError('I2C read from BME280 failed: [Errno 19] ENODEV')`, unplug the USB cable for five seconds. A restart that lands in the middle of a sensor read can leave the BME280 holding the bus, and only removing power clears it (seen once: 31 restarts with the same error, fixed by the power cycle). Open T1 before the call, not during it.
 - [ ] Three terminals and one browser tab:
   - T1: `device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl`
   - T2: `telnyx-edge logs telemetry-ingest --tail` (the function's log: one `ingest` line per report). What the actor does by itself, such as the watchdog's `device_offline` event in step 5, is in a second stream: `telnyx-edge actors logs Device --tail --type runtime`. Open it in a fourth terminal if there is room.
@@ -37,6 +39,8 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 **Do (T3):** `./fieldlink state esp32-01` to read the current `temp_c`, then `./fieldlink config temp_high_c=<current + 2> temp_clear_c=<current + 1>` (thresholds just above the ambient reading). Warm the BME280 by holding the board between two fingers.
 
 **Expect:** after three consecutive readings above the threshold (three intervals, so about 15 s at a 5 s interval, plus the time the sensor takes to warm), T1's `sent` line carries `"alerts": ["over_temp"]`; the dashboard badge turns to `alert: over temp`; Recent events shows `alert raised: over temp`. Let go: after three readings at or below `temp_clear_c`, `alert cleared: over temp`.
+
+> From the rehearsal: the alert was raised as described (20.7 °C at rest, threshold 22.7, raised at 23.1 after about 40 s of holding the sensor). It did not clear after letting go: at a 5 s interval the board warms its own sensor, and the reading kept rising to 23.4 °C with no hand on it. Do not wait for it on stage; the threshold reset in step 3 cleared it on the next readings.
 
 **Say:** the alert state lives in the device's actor, is evaluated per reading in sequence order, and is returned to the device in the ingest response. There is no `power_lost` alert for this device: it does not report `on_mains`.
 
@@ -70,27 +74,31 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 > Seen once over the SIM (2026-12-09, a 15 s toggle at 21:42 UTC, the phone left on the Personal Hotspot screen; log in [`bench/results/20261209T213456Z-esp32-session-closed/board.log`](../bench/results/20261209T213456Z-esp32-session-closed/board.log)): one `send_failed` at stage `dns`, `wifi_reconnect`, a `fatal` (`Wifi Internal State Error`) and an automatic restart, `wifi_joined` 16 s after the failed request, three `ntp_failed` before `ntp_synced`, then a `sent` with `n` 3. That is 37 s from the failed request to the backlog being accepted, and `gaps open 0` afterwards. The dashboard and `diagnose` lines above were not watched during it, and a 30 s outage has not been tried: on a longer one expect `wifi_join_failed` repeating, with the same `fatal` and restart about every half minute, as the board does at power-up with no hotspot. If it does not rejoin within a minute, open Settings → Personal Hotspot on the phone and leave that screen open.
 
-**Say:** sampling and sending are decoupled: the sampler runs on its own timer, so a send that hangs in the dead zone does not cost a single reading. The outbox is in flash (`outbox.txt` and NVS for `seq`/`epoch`), the backlog goes out oldest first in batches of at most 20, and the readings keep the time they were taken.
+> From the rehearsal (about 25 s of Airplane Mode at 22:12 UTC): last `sent` at 22:11:49, one `send_failed` (stage `io`) at 22:12:00 with 3 readings pending, `fatal` (`Wifi Internal State Error`) and an automatic restart, the backend's `OFFLINE` and `DEVICE_SILENT` at 22:12:14, `wifi_joined` at 22:12:29, `ntp_synced` on the fourth attempt at 22:12:49, then the pending readings accepted; `gaps open 0`, `lost 0`, one duplicate counted for the request that was cut off. `diagnose` said `DEVICE_SILENT`, not `NO_DATA_SESSION`: the SIM's record had not caught up in 25 s.
+
+**Say:** readings already taken are safe: the outbox is in flash (`outbox.txt` and NVS for `seq`/`epoch`), the backlog goes out oldest first in batches of at most 20, and the readings keep the time they were taken. A send that hangs does not block sampling. What the rehearsal showed is the limit of that: when the Wi-Fi link itself drops, the firmware stops its agent and restarts to rejoin, and it does not sample until it is back. So an outage shows up as a hole in time with no hole in `seq` (four readings held across a four-and-a-half-minute outage in step 6). Say so; it is the next thing to fix in the firmware.
 
 ## 6. "It went quiet." Which layer? (2 min)
 
 Same symptom as step 5, different cause.
 
-**Do (T3):** `./fieldlink sim-action esp32-01 standby`
+**Do (T3):** `./fieldlink sim-action esp32-01 disable`
 
-**Expect:** readings stop arriving (the SIM is no longer allowed to pass data). After the watchdog deadline:
+**Expect:** readings stop arriving within seconds (the SIM is no longer allowed to pass data, and the phone's hotspot drops with it). After the watchdog deadline:
 
 ```
 ./fieldlink diagnose esp32-01
 esp32-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
-  The SIM is 'standby', so it is not allowed to pass data. The device is probably fine.
+  The SIM is 'disabled', so it is not allowed to pass data. The device is probably fine.
 ```
 
-**Do:** `./fieldlink sim-action esp32-01 enable`. The backlog flushes as in step 5. If the phone does not pick the data session back up by itself, toggle Airplane Mode once.
+**Do:** `./fieldlink sim-action esp32-01 enable`, wait for `diagnose` to stop saying `SIM_NOT_ENABLED` (45 s in the rehearsal), then toggle Airplane Mode once: the phone did not pick the data session back up by itself in two minutes. The backlog flushes as in step 5.
 
 **Say:** the device log looks identical in both cases. The difference is one live read of the Wireless API, and the canary rules the backend out first.
 
-> SIM state changes are asynchronous. If `standby` takes longer than a minute to take effect, narrate it rather than wait: show `diagnose` reporting the SIM status moving.
+> From the rehearsal: `disable` sent at about 22:24:00 UTC, the board's last reading at 22:24:02, `SIM_NOT_ENABLED` from `diagnose` by 22:24:51; `enable` sent at 22:25:16, the SIM `enabled` again at 22:26:01, the board online at 22:28:58 after an Airplane Mode toggle, `gaps open 0`. A second `disable` while the first is in progress is refused by Telnyx with a 422 (error 10027), which the fleet API passes on as a 502.
+>
+> This step was first written with `standby`, and that does not work: a SIM in `standby` kept its data session and the board kept reporting for more than four minutes, and when the phone re-attached Telnyx set the SIM back to `enabled` by itself. `standby` is a parked state that ends when the SIM next connects, not a way to cut a device off.
 
 ## 7. The thing that broke (1 min)
 
