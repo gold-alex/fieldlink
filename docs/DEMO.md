@@ -2,7 +2,7 @@
 
 Ten minutes, live, on the real device and the real SIM. Each step says what to do, what should appear, and what it demonstrates. Steps 1 to 7 are the required demo; 8 and 9 are there if time allows.
 
-> **Rehearsed over the SIM on 2026-12-09, 22:05 to 22:30 UTC, after the submission was sent.** Steps 1 to 6 were run in one sitting on the real board, phone and SIM. What that run did not cover: the dashboard and the function log (T2) were not open, so every "Expect" below that names them is unchecked on the SIM (the checks were made with `./fieldlink state` and `diagnose` and the board's serial log); step 6 was run twice, first with the wrong action; step 8's command was run with 5 s and 10 s, not 2 s; step 7 is spoken; step 9 was not run. The rehearsal changed four things in this script, each marked "From the rehearsal" below: step 6 used the wrong SIM action, step 5 claimed more than the firmware does, the sensor warms itself at a 5 s interval, and the board once came up with a sensor that did not answer. The board's log is in [`bench/results/20261209T220551Z-demo-rehearsal/`](../bench/results/20261209T220551Z-demo-rehearsal/).
+> **Run end to end over the SIM on 2026-12-09, 23:13 to 23:41 UTC, after the submission was sent**: every step except 7 (which is spoken), typed by me, with T1, T2 and the dashboard open. The record, with the SIM's own usage records for the run, is in [`bench/results/20261209T231322Z-demo-run/`](../bench/results/20261209T231322Z-demo-run/). What I watched by eye on the dashboard was the alert being raised and cleared; the offline and online transitions of steps 5, 6 and 9 are confirmed from the actor's events, and the duplicate and late lines of step 4 from the function log. An earlier rehearsal the same evening (22:05 to 22:30 UTC, steps 1 to 6 without the dashboard or T2, [`bench/results/20261209T220551Z-demo-rehearsal/`](../bench/results/20261209T220551Z-demo-rehearsal/)) is where the notes marked "From the rehearsal" come from; the notes marked "From the full run" come from this one.
 
 ## Before the call
 
@@ -11,7 +11,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 - [ ] ESP32: plugged into the laptop's USB port, which powers it and carries the serial log (this dev board has one USB port for both), BME280 wired VIN→3V3, GND→GND, SCK→GPIO 22, SDI→GPIO 21, firmware flashed with `expected_gateway` set to `172.20.10.1`.
 - [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The laptop is not in the telemetry path: the USB cable gives the board power and gives you its log, nothing else. (On a battery pack the board runs the same, but then there is no T1: show the dashboard and T2 instead.)
 - [ ] The phone is on the Settings → Personal Hotspot screen before the board gets power, and stays there. From the rehearsal: with the phone elsewhere the board logged `wifi_join_failed` for minutes and joined within seconds of that screen being opened.
-- [ ] From the rehearsal: opening the serial port in T1 restarts the board. If it then loops on `SensorError('I2C read from BME280 failed: [Errno 19] ENODEV')`, unplug the USB cable for five seconds (seen once: 31 restarts with the same error, cleared by removing power). The cause is not known. I first put it down to the restart landing in the middle of a sensor read; bench tests the same evening did not bear that out (35 restarts timed to land mid-read, and a read abandoned with the sensor holding the data line: the sensor answered every time, [`bench/results/20261209T224300Z-sensor-bench/`](../bench/results/20261209T224300Z-sensor-bench/)). A marginal connection is what is left: press the four sensor wires home and tape them. Open T1 before the call, not during it.
+- [ ] From the full run: `mpremote ... repl` does not restart the board when it connects (a serial tool that pulses the reset line does). If the board is ever found looping on `SensorError('I2C read from BME280 failed: [Errno 19] ENODEV')`, unplug the USB cable for five seconds (seen once: 31 restarts with the same error, cleared by removing power). The cause is not known. I first put it down to the restart landing in the middle of a sensor read; bench tests the same evening did not bear that out (35 restarts timed to land mid-read, and a read abandoned with the sensor holding the data line: the sensor answered every time, [`bench/results/20261209T224300Z-sensor-bench/`](../bench/results/20261209T224300Z-sensor-bench/)). A marginal connection is what is left: press the four sensor wires home and tape them. Open T1 before the call.
 - [ ] Three terminals and one browser tab:
   - T1: `device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl`
   - T2: `telnyx-edge logs telemetry-ingest --tail` (the function's log: one `ingest` line per report). What the actor does by itself, such as the watchdog's `device_offline` event in step 5, is in a second stream: `telnyx-edge actors logs Device --tail --type runtime`. Open it in a fourth terminal if there is room.
@@ -26,7 +26,7 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 **Do:** point at T1.
 
-**Expect:** after boot (opening the serial port restarts the board), JSON lines for `wifi_joined`, `heap_pinned`, `ntp_synced`, then a `sent` line every 5 s with `status`, `n`, `seq_min`/`seq_max`, `accepted`, `duplicate`, `pending`, `rtt_ms`, and `wire_up`/`wire_down` byte counts, and `gateway 172.20.10.1` in the join line. The measured values (`temp_c`, `humidity_pct`, `pressure_hpa`) are read from the dashboard or `./fieldlink state esp32-01`, not from the board's log. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"` and `latency_ms`. `seq` and `epoch` continue across the reboot.
+**Expect:** a `sent` line every 5 s (and, if the board has just been powered, `wifi_joined`, `heap_pinned` and `ntp_synced` before them) with `status`, `n`, `seq_min`/`seq_max`, `accepted`, `duplicate`, `pending`, `rtt_ms`, and `wire_up`/`wire_down` byte counts, and `gateway 172.20.10.1` in the join line. The measured values (`temp_c`, `humidity_pct`, `pressure_hpa`) are read from the dashboard or `./fieldlink state esp32-01`, not from the board's log. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"` and `latency_ms`. `seq` and `epoch` continue across the reboot.
 
 **Do (T3):** `./fieldlink sim-sessions esp32-01`
 
@@ -36,11 +36,13 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 
 ## 2. State change: warm the sensor (1 min)
 
-**Do (T3):** `./fieldlink state esp32-01` to read the current `temp_c`, then `./fieldlink config temp_high_c=<current + 2> temp_clear_c=<current + 1>` (thresholds just above the ambient reading). Warm the BME280 by holding the board between two fingers.
+**Do (T3):** `./fieldlink state esp32-01` to read the current `temp_c`, then `./fieldlink config temp_high_c=<current + 1> temp_clear_c=<current>` (thresholds just above the ambient reading). Warm the BME280 by holding the board between two fingers.
 
 **Expect:** after three consecutive readings above the threshold (three intervals, so about 15 s at a 5 s interval, plus the time the sensor takes to warm), T1's `sent` line carries `"alerts": ["over_temp"]`; the dashboard badge turns to `alert: over temp`; Recent events shows `alert raised: over temp`. Let go: after three readings at or below `temp_clear_c`, `alert cleared: over temp`.
 
 > From the rehearsal: the alert was raised as described (20.7 °C at rest, threshold 22.7, raised at 23.1 after about 40 s of holding the sensor). It did not clear after letting go: at a 5 s interval the board warms its own sensor, and the reading kept rising to 23.4 °C with no hand on it. Do not wait for it on stage; the threshold reset in step 3 cleared it on the next readings.
+>
+> From the full run: fingers took the sensor from 21.3 °C to 23.06 °C and no further, so a threshold 2 °C above the room (23.3) was never reached. Lowered to 22.8, the alert was raised on the third reading. Hence 1 °C above the room in the command above.
 
 **Say:** the alert state lives in the device's actor, is evaluated per reading in sequence order, and is returned to the device in the ingest response. There is no `power_lost` alert for this device: it does not report `on_mains`.
 
@@ -125,7 +127,11 @@ The new interval is stored in the board's flash config, so it survives a restart
 
 **Do (T3):** `./fieldlink rotate esp32-01`
 
-**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. To finish: put the new secret in `device/esp32/config.json` as `device_secret`, close the REPL in T1 (it holds the serial port), run `scripts/esp32-deploy.sh` (it copies the config to the board and restarts it), and reopen T1. The backlog flushes with the new key.
+**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. To finish: put the new secret in `device/esp32/config.json` as `device_secret`, close the REPL in T1 with Ctrl-] (it holds the serial port), run `scripts/esp32-deploy.sh` (it copies the config to the board and leaves the board stopped at the REPL), unplug the board for five seconds, plug it back in and reopen T1. The backlog flushes with the new key.
+
+> From the full run: `auth_rejected` (status 401) at 23:32:21, within the half minute the script allows, `pending` growing. After the deploy I restarted the agent with Ctrl-D at the REPL, and that was wrong: a soft reboot leaves the Wi-Fi stack's memory in place, the agent logged `heap_not_pinned`, sent one reading under the new key and then stalled. After removing power: `heap_pinned`, then `sent` with `n` 20, 20, 20 and 8: the 61 readings pending at start and those taken while they went out. Restart this board by its power or its reset line, not from the REPL.
+>
+> To keep the secret off the screen, pipe it straight into the config: `./fieldlink rotate esp32-01 | python3 -c 'import sys,json; s=sys.stdin.read().strip().split("=",1)[1]; p="device/esp32/config.json"; c=json.load(open(p)); c["device_secret"]=s; t=json.dumps(c,indent=2); open(p,"w").write(t)'`
 
 ## Questions to be ready for
 
