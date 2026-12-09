@@ -1,0 +1,83 @@
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:00:00Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:00:25Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:00:25Z"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:00:30Z"}
+{"evt": "fatal", "error": "OSError('Wifi Internal State Error',)", "component": "device", "level": "fatal"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:00:36Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:01:01Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:01:01Z"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:01:06Z"}
+{"evt": "fatal", "error": "OSError('Wifi Internal State Error',)", "component": "device", "level": "fatal"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:01:12Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:01:37Z"}
+{"level": "error", "evt": "wifi_join_failed", "timeout_s": 25, "component": "device", "ts": "2000-01-01T00:01:37Z"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:01:42Z"}
+{"evt": "fatal", "error": "OSError('Wifi Internal State Error',)", "component": "device", "level": "fatal"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2000-01-01T00:01:48Z"}
+{"rssi": -35, "evt": "wifi_joined", "level": "info", "ip": "172.20.10.12", "gateway": "172.20.10.1", "component": "device", "ts": "2000-01-01T00:01:51Z"}
+{"py_heap_grew": 19460, "idf_free": 64564, "level": "info", "idf": [[240, 4, 0, 4], [7288, 4, 0, 4], [15072, 4, 0, 4], [16648, 4, 0, 4], [84592, 4, 0, 4], [113840, 64544, 61440, 1300]], "py_alloc": 49952, "idf_largest": 61440, "component": "device", "ts": "2000-01-01T00:01:51Z", "evt": "heap_pinned", "py_total": 74944}
+{"dropped": 0, "pending": 1, "expected_gateway": "172.20.10.1", "ts": "2000-01-01T00:01:51Z", "evt": "agent_start", "epoch": 1796780412, "tls": true, "next_seq": 3931, "component": "device", "interval_s": 10.0, "level": "info", "sensor": "BME280 on I2C 0x77", "device_id": "esp32-01"}
+{"attempt": 1, "level": "info", "evt": "ntp_synced", "unix_s": 1796852124, "component": "device", "ts": "2026-12-09T21:35:24Z"}
+{"level": "info", "evt": "held_released", "n": 1, "component": "device", "ts": "2026-12-09T21:35:24Z"}
+{"idf": [[240, 4, 0, 4], [7288, 4, 0, 4], [15072, 4, 0, 4], [16648, 4, 0, 4], [84592, 4, 0, 4], [113840, 23984, 18432, 1300]], "level": "info", "evt": "tls_heap_baseline", "component": "device", "ts": "2026-12-09T21:35:25Z"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3930, "accepted": 2, "seq_max": 3931, "ts": "2026-12-09T21:35:28Z", "rtt_ms": 4414, "n": 2, "wire_up": 528, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3932, "accepted": 1, "seq_max": 3932, "ts": "2026-12-09T21:35:35Z", "rtt_ms": 2365, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3933, "accepted": 1, "seq_max": 3933, "ts": "2026-12-09T21:35:46Z", "rtt_ms": 3504, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3934, "accepted": 1, "seq_max": 3934, "ts": "2026-12-09T21:35:55Z", "rtt_ms": 2172, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3935, "accepted": 1, "seq_max": 3935, "ts": "2026-12-09T21:36:07Z", "rtt_ms": 3853, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3936, "accepted": 1, "seq_max": 3936, "ts": "2026-12-09T21:36:15Z", "rtt_ms": 1979, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3937, "accepted": 1, "seq_max": 3937, "ts": "2026-12-09T21:36:27Z", "rtt_ms": 4275, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3938, "accepted": 1, "seq_max": 3938, "ts": "2026-12-09T21:36:37Z", "rtt_ms": 3681, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3939, "accepted": 1, "seq_max": 3939, "ts": "2026-12-09T21:36:47Z", "rtt_ms": 4065, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3940, "accepted": 1, "seq_max": 3940, "ts": "2026-12-09T21:36:55Z", "rtt_ms": 1691, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3941, "accepted": 1, "seq_max": 3941, "ts": "2026-12-09T21:37:06Z", "rtt_ms": 3239, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3942, "accepted": 1, "seq_max": 3942, "ts": "2026-12-09T21:37:16Z", "rtt_ms": 2781, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3943, "accepted": 1, "seq_max": 3943, "ts": "2026-12-09T21:37:27Z", "rtt_ms": 3062, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3944, "accepted": 1, "seq_max": 3944, "ts": "2026-12-09T21:37:36Z", "rtt_ms": 2893, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3945, "accepted": 1, "seq_max": 3945, "ts": "2026-12-09T21:37:47Z", "rtt_ms": 4054, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3946, "accepted": 1, "seq_max": 3946, "ts": "2026-12-09T21:37:55Z", "rtt_ms": 2546, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3947, "accepted": 1, "seq_max": 3947, "ts": "2026-12-09T21:38:06Z", "rtt_ms": 2759, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3948, "accepted": 1, "seq_max": 3948, "ts": "2026-12-09T21:38:15Z", "rtt_ms": 1894, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3949, "accepted": 1, "seq_max": 3949, "ts": "2026-12-09T21:38:27Z", "rtt_ms": 3760, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3950, "accepted": 1, "seq_max": 3950, "ts": "2026-12-09T21:38:35Z", "rtt_ms": 1902, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3951, "accepted": 1, "seq_max": 3951, "ts": "2026-12-09T21:38:47Z", "rtt_ms": 3682, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3952, "accepted": 1, "seq_max": 3952, "ts": "2026-12-09T21:38:55Z", "rtt_ms": 1825, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3953, "accepted": 1, "seq_max": 3953, "ts": "2026-12-09T21:39:06Z", "rtt_ms": 3481, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3954, "accepted": 1, "seq_max": 3954, "ts": "2026-12-09T21:39:15Z", "rtt_ms": 2085, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3955, "accepted": 1, "seq_max": 3955, "ts": "2026-12-09T21:39:27Z", "rtt_ms": 3097, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3956, "accepted": 1, "seq_max": 3956, "ts": "2026-12-09T21:39:36Z", "rtt_ms": 3265, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3957, "accepted": 1, "seq_max": 3957, "ts": "2026-12-09T21:39:47Z", "rtt_ms": 3940, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3958, "accepted": 1, "seq_max": 3958, "ts": "2026-12-09T21:39:55Z", "rtt_ms": 2263, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3959, "accepted": 1, "seq_max": 3959, "ts": "2026-12-09T21:40:07Z", "rtt_ms": 4048, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3960, "accepted": 1, "seq_max": 3960, "ts": "2026-12-09T21:40:16Z", "rtt_ms": 3023, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3961, "accepted": 1, "seq_max": 3961, "ts": "2026-12-09T21:40:25Z", "rtt_ms": 2544, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3962, "accepted": 1, "seq_max": 3962, "ts": "2026-12-09T21:40:35Z", "rtt_ms": 1686, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3963, "accepted": 1, "seq_max": 3963, "ts": "2026-12-09T21:40:47Z", "rtt_ms": 3519, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3964, "accepted": 1, "seq_max": 3964, "ts": "2026-12-09T21:40:56Z", "rtt_ms": 2859, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3965, "accepted": 1, "seq_max": 3965, "ts": "2026-12-09T21:41:06Z", "rtt_ms": 2956, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3966, "accepted": 1, "seq_max": 3966, "ts": "2026-12-09T21:41:15Z", "rtt_ms": 1808, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3967, "accepted": 1, "seq_max": 3967, "ts": "2026-12-09T21:41:27Z", "rtt_ms": 3596, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3968, "accepted": 1, "seq_max": 3968, "ts": "2026-12-09T21:41:35Z", "rtt_ms": 1869, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3969, "accepted": 1, "seq_max": 3969, "ts": "2026-12-09T21:41:46Z", "rtt_ms": 3285, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3970, "accepted": 1, "seq_max": 3970, "ts": "2026-12-09T21:41:55Z", "rtt_ms": 1893, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"stage": "dns", "seq_max": 3971, "pending": 1, "evt": "send_failed", "retry_in_s": 0.6, "error": "resolving telemetry-ingest-38c48e0d-a.telnyxcompute.com: -202", "level": "warn", "n": 1, "seq_min": 3971, "component": "device", "ts": "2026-12-09T21:42:10Z"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2026-12-09T21:42:10Z"}
+{"samples": 40, "level": "info", "samples_missed": 0, "sample_errors": 0, "failures": 1, "requests": 41, "component": "device", "sent": 41, "evt": "agent_stop", "ts": "2026-12-09T21:42:10Z"}
+{"evt": "fatal", "error": "OSError('Wifi Internal State Error',)", "component": "device", "level": "fatal"}
+{"level": "warn", "evt": "wifi_reconnect", "ssid": "(withheld)", "component": "device", "ts": "2026-12-09T21:42:16Z"}
+{"rssi": -54, "evt": "wifi_joined", "level": "info", "ip": "172.20.10.12", "gateway": "172.20.10.1", "component": "device", "ts": "2026-12-09T21:42:26Z"}
+{"py_heap_grew": 20484, "idf_free": 63528, "level": "info", "idf": [[240, 4, 0, 4], [7288, 4, 0, 4], [15072, 4, 0, 4], [16648, 4, 0, 4], [84592, 4, 0, 4], [113840, 63508, 61440, 244]], "py_alloc": 50288, "idf_largest": 61440, "component": "device", "ts": "2026-12-09T21:42:26Z", "evt": "heap_pinned", "py_total": 75968}
+{"dropped": 0, "pending": 1, "expected_gateway": "172.20.10.1", "ts": "2026-12-09T21:42:26Z", "evt": "agent_start", "epoch": 1796780412, "tls": true, "next_seq": 3972, "component": "device", "interval_s": 10.0, "level": "info", "sensor": "BME280 on I2C 0x77", "device_id": "esp32-01"}
+{"attempt": 1, "level": "warn", "evt": "ntp_failed", "error": "[Errno 116] ETIMEDOUT", "component": "device", "ts": "2026-12-09T21:42:32Z"}
+{"attempt": 2, "level": "warn", "evt": "ntp_failed", "error": "[Errno 116] ETIMEDOUT", "component": "device", "ts": "2026-12-09T21:42:34Z"}
+{"attempt": 3, "level": "warn", "evt": "ntp_failed", "error": "[Errno 116] ETIMEDOUT", "component": "device", "ts": "2026-12-09T21:42:37Z"}
+{"attempt": 4, "level": "info", "evt": "ntp_synced", "unix_s": 1796852561, "component": "device", "ts": "2026-12-09T21:42:41Z"}
+{"level": "info", "evt": "held_released", "n": 2, "component": "device", "ts": "2026-12-09T21:42:41Z"}
+{"idf": [[240, 4, 0, 4], [7288, 4, 0, 4], [15072, 4, 0, 4], [16648, 4, 0, 4], [84592, 4, 0, 4], [113840, 22932, 17408, 244]], "level": "info", "evt": "tls_heap_baseline", "component": "device", "ts": "2026-12-09T21:42:43Z"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3971, "accepted": 3, "seq_max": 3973, "ts": "2026-12-09T21:42:47Z", "rtt_ms": 6393, "n": 3, "wire_up": 616, "component": "device", "pending": 1, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3974, "accepted": 1, "seq_max": 3974, "ts": "2026-12-09T21:42:49Z", "rtt_ms": 2024, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3975, "accepted": 1, "seq_max": 3975, "ts": "2026-12-09T21:42:59Z", "rtt_ms": 2346, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3976, "accepted": 1, "seq_max": 3976, "ts": "2026-12-09T21:43:11Z", "rtt_ms": 3837, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3977, "accepted": 1, "seq_max": 3977, "ts": "2026-12-09T21:43:20Z", "rtt_ms": 2485, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3978, "accepted": 1, "seq_max": 3978, "ts": "2026-12-09T21:43:31Z", "rtt_ms": 3404, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3979, "accepted": 1, "seq_max": 3979, "ts": "2026-12-09T21:43:39Z", "rtt_ms": 2136, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}

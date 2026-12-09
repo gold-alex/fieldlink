@@ -16,7 +16,7 @@ What actually happened getting a device onto the Telnyx network and reporting th
 | APN | `data00.telnyx` |
 | Carrier attached to | PLMN 310-260 for the benchmark; 311-480 for about two minutes earlier the same morning (`./fieldlink sim-sessions esp32-01`). 310-260 is T-Mobile US and 311-480 is Verizon; the eSIM roams on both |
 | Radio access technology | EUTRA (LTE), as the network recorded it. Band not recorded |
-| Signal | not recorded |
+| Signal | RSRP -119 dBm, RSRQ -12 dB, SNR 5.4 dB on the Telnyx line (LTE serving cell, iPhone Field Test Mode), read once at about 21:39 UTC in the same indoor spot, after the benchmark runs and during the board's run. That is a weak signal. Not recorded during the runs themselves |
 
 ## Provisioning, step by step
 

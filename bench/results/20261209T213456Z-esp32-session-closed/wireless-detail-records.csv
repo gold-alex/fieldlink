@@ -1,0 +1,6 @@
+# Telnyx wireless detail records for this SIM, 2026-12-09 21:20 to 21:42:31 UTC. Subscriber identifiers removed; nothing else changed.
+Record Opening Time (UTC),Downlink Data (MB),Uplink Data (MB),Mobile Country Code (MCC),Mobile Network Code (MNC),Cost,Currency,Serving operator,Record closure cause,Is OTA,Wireless Product Type
+2026-12-09 21:24:41.0,7.7039,4.1152,310,260,0.921889,USD,T-Mobile USA,NormalRelease,false,telnyx_wireless
+2026-12-09 21:25:37.0,0.0002,0.0004,310,260,0.000043,USD,T-Mobile USA,NormalRelease,true,telnyx_wireless
+2026-12-09 21:34:34.0,0.0647,0.0654,310,260,0.010140,USD,T-Mobile USA,NormalRelease,false,telnyx_wireless
+2026-12-09 21:42:05.0,1.8331,0.7399,310,260,0.200688,USD,T-Mobile USA,NormalRelease,false,telnyx_wireless
