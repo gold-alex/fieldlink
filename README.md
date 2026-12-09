@@ -533,7 +533,7 @@ The device side has no third-party dependencies: it has to run on a fresh Raspbe
 
 ```bash
 cd edge && npm ci
-npm run check                  # typecheck + 366 tests + bundle check
+npm run check                  # typecheck + 367 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
