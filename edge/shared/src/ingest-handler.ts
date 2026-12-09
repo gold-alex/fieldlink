@@ -47,11 +47,12 @@ function json(status: number, body: unknown, extraHeaders: Record<string, string
 // and be nothing of the kind. Which network a reading used is established
 // from the SIM side instead (see diagnose.ts).
 
-function requestId(req: Request): string {
-  const given = req.headers.get("x-request-id");
-  if (given && /^[A-Za-z0-9._-]{1,64}$/.test(given)) return given;
-  return newRequestId();
-}
+// The request id is always our own. Edge Compute puts an `x-request-id` of 32 hex
+// characters on every request, and `telnyx-edge logs` prints a value of that shape
+// as "[redacted]": adopting it made every ingest log line unmatchable to the req_id
+// the device was given (205 of 205 lines on the deployed function, 2026-12-09). A
+// short id of our own is shown as it is.
+const requestId = newRequestId;
 
 /** Read the body, giving up as soon as it is larger than `max` bytes. null means too large. */
 async function readCapped(req: Request, max: number): Promise<Uint8Array | null> {
@@ -85,7 +86,7 @@ async function readCapped(req: Request, max: number): Promise<Uint8Array | null>
 
 export async function handleIngest(req: Request, deps: IngestDeps): Promise<Response> {
   const recvMs = deps.now();
-  const reqId = requestId(req);
+  const reqId = requestId();
   let deviceId: string | null = null;
 
   /** Log the outcome of this call and build the response. Every exit goes through here. */

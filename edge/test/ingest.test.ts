@@ -40,6 +40,21 @@ describe("POST /v1/telemetry", () => {
     expect(typeof line?.req_id).toBe("string");
   });
 
+  it("gives each request a short req_id of its own, whatever x-request-id says", async () => {
+    // Edge Compute sets a 32-hex x-request-id on every request, and `telnyx-edge logs`
+    // prints a value of that shape as "[redacted]". Adopting it made the ingest log
+    // lines on the platform impossible to match to the req_id a device was given.
+    const s = makeStack();
+    const secret = await s.provision("d1");
+    const platformId = "79fce4aa8538754779d89d0641fdaaef";
+    const res = await s.post("d1", secret, "not json", { headers: { "x-request-id": platformId } });
+    expect(res.status).toBe(400);
+    const body = (await res.json()) as { req_id: string };
+    expect(body.req_id).toMatch(/^[0-9a-f]{12}$/);
+    expect(s.logs.some((l) => l.req_id === body.req_id)).toBe(true);
+    expect(s.logs.some((l) => l.req_id === platformId)).toBe(false);
+  });
+
   it("reports a retry as a duplicate, still with 200 so the device stops retrying", async () => {
     const s = makeStack();
     const secret = await s.provision("d1");

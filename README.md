@@ -151,7 +151,7 @@ device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest" 
 device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl                       # the board restarts and starts reporting
 ```
 
-The board logs one JSON object per line. These lines are from this board against the deployed ingest function, **over lab Wi-Fi with its gateway guard set to that network** (the cellular run is recorded in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md)); the clock reads 2000-01-01 until NTP answers:
+The board logs one JSON object per line. These lines are from this board against the deployed ingest function, **over lab Wi-Fi with its gateway guard set to that network** (the cellular run will be recorded in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md); it has not happened yet); the clock reads 2000-01-01 until NTP answers:
 
 ```
 {"evt": "wifi_joined", "ip": "10.0.0.176", "gateway": "10.0.0.1", "rssi": -64, "ts": "2000-01-01T00:00:07Z", ...}
@@ -183,7 +183,7 @@ Two independent checks and one manual condition, because "it works" does not pro
 2. **On the phone:** it is joined to no Wi-Fi network, so the hotspot has nowhere to send traffic except the Telnyx line. This one is a condition you set, not something the software can observe.
 3. **On the SIM:** the SIM's data counter moves and `live_data_session` is `connected`. `./fieldlink diagnose <device>` shows both, and warns if readings are arriving while the mapped SIM is carrying no data. `./fieldlink sim-sessions <device>` prints the network's own log for the SIM: each registration and data session with its radio technology, serving network (MCC-MNC), APN and assigned address. The device cannot write to that log.
 
-The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) records what the real run showed.
+The gateway check proves only the first hop, which is why the SIM-side check exists. The backend cannot help here: Edge Compute does not pass the caller's address to a function (`x-forwarded-for` carries platform-internal addresses), so the ingest log deliberately records no source IP. [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) is where the real run's evidence goes.
 
 ## Telemetry schema
 
@@ -300,7 +300,7 @@ The server refuses a connect line more than 120 seconds from its own clock, with
 | One connection per device | a newly accepted connection closes the older one (4004). At most 16 MQTT packets per WebSocket frame |
 | Not offered | QoS 2, retained messages, wildcard or cross-device subscriptions, fan-out. It is a telemetry endpoint, not a general MQTT broker; anything outside the subset closes the connection with a 4000-range code and a reason |
 | Connection lifetime | at most one hour on the platform, and any deploy severs it; clients reconnect as a matter of course |
-| Fleet config on an open connection | within 15 s of a KV change if the actor can read KV, otherwise as of the handshake (at most one hour old). No deploy either way; the log line's `config_src` says which |
+| Fleet config on an open connection | within 15 s of a KV change, because the actor reads KV itself (observed on the deployed functions). The code also works where it cannot, with the config as of the handshake (at most one hour old). No deploy either way |
 
 `device/fieldlink/mqttws.py` is a client for it on the Python standard library alone: WebSocket handshake and framing, MQTT packets, `ws://` and certificate-verified `wss://`, and `MqttUplink`, which keeps one device's connection across reconnects, applies the re-publish rule above, and stops (`UplinkStopped`) instead of reconnecting after a close code that says reconnecting will not help (4000 to 4005). The simulator drives it:
 
@@ -348,7 +348,7 @@ Config reaches the actor as an argument of each ingest call, not as actor state,
 **One structured log line per ingest call**, whatever the outcome:
 
 ```json
-{"ts":"2026-12-08T04:26:05.420Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"84691a31fbb0","device_id":"mbp-field-01","status":200,"outcome":"accepted","latency_ms":0,"bytes_in":208,"n":1,"seq":2,"epoch":1796703963,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":2,"lag_oldest_ms":2,"skew_ms":1,"alerts":["power_lost"]}
+{"ts":"2026-12-09T08:14:15.550Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"f161c1c58504","device_id":"esp32-01","transport":"https","status":200,"outcome":"accepted","latency_ms":44,"bytes_in":174,"n":1,"seq":2980,"epoch":1796780412,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":1691,"lag_oldest_ms":1691,"skew_ms":1596}
 ```
 
 `outcome` is `accepted`, `duplicate`, `rejected`, `mixed` or `error`. Rejections carry a `reason`; the same `req_id` is returned to the device, so a device-side log line can be matched to its server-side one. (This example is from the local backend.)
@@ -402,18 +402,18 @@ esp32-01: HEALTHY  (layer: none, confidence: high)
   warning: readings are arriving while the mapped SIM is enabled with no data session: they are travelling over another network, the registry maps the wrong sim_card_id, or the SIM state has not caught up yet
 ```
 
-(Output from the deployed backend on 2026-12-09, reading the real SIM through the Wireless API binding, while the board was on lab Wi-Fi and the eSIM had not attached yet. The warning is correct: those readings were not travelling over the SIM. [docs/DEMO.md](docs/DEMO.md) runs the same command during the cellular run.)
+(Output from the deployed backend on 2026-12-09, reading the real SIM through the Wireless API binding, while the board was on lab Wi-Fi and the eSIM had not attached yet. The warning is correct: those readings were not travelling over the SIM. [docs/DEMO.md](docs/DEMO.md) runs the same command with the board on the SIM.)
 
 ## Beyond the requirements
 
 - **Heartbeat watchdog** on actor alarms, described above.
-- **Downlink commands.** `./fieldlink command <device> set_interval seconds=60` queues a command in the actor; it rides back on the device's next ingest response, is re-sent until the device acknowledges it, and is applied once however many times it is delivered.
+- **Downlink commands.** `./fieldlink command <device> set_interval seconds=60` queues a command in the actor; it rides back on the device's next ingest response, is re-sent until the device acknowledges it (up to 10 deliveries, then it is given up on), and is applied once however many times it is delivered.
 - **Runtime config.** `./fieldlink config temp_high_c=8 flags.watchdog=false` changes thresholds and feature flags in KV; ingest picks them up within 15 seconds.
 - **SIM actions.** `./fieldlink sim-action <device> standby|enable|disable` through the Wireless API binding, for cutting off a misbehaving device from the same place you diagnose it.
 - **Data-usage awareness.** A warning when the SIM passes `data_warn_pct` (80%) of its limit, and another when a SIM has no limit at all.
 - **The network's view of the SIM.** `./fieldlink sim-sessions <device>` reads the SIM's connectivity log through the same binding: registrations and data sessions with radio technology, serving network, APN and assigned address. The benchmark stores it with every run.
 - **Actor state on demand.** `./fieldlink state <device>` prints what the device's actor holds: latest reading, rolling window, sequence tracking, alerts, pending commands.
-- **MQTT over WebSocket, with no broker.** `GET /v1/mqtt` ends in the device's own actor and feeds the same ingest code. Local backend only so far; see "MQTT over WebSocket" above.
+- **MQTT over WebSocket, with no broker.** `GET /v1/mqtt` ends in the device's own actor and feeds the same ingest code. Deployed, and exercised on the platform from the simulator; see "MQTT over WebSocket" above.
 
 ## ESP32 + BME280 device
 
@@ -447,7 +447,7 @@ device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"
 
 The self-test checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock conversion, envelope formatting of awkward floats (single precision must never leak `22.610001`), NVS round-trips, outbox persistence and settling, the reply/epoch/command paths, and takes one live BME280 reading; it prints one `PASS` line per check, uses its own NVS namespace and outbox file, and cleans both up.
 
-**Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `heap_pinned`, `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `samples_missed`, `outbox_overflow`, `agent_stop`, the memory and TLS diagnostics `tls_heap_baseline`, `tls_failed_heap`, `tls_enomem`, `ca_switch`, `py_heap_regrew` and `heap_short_restart` (see "Memory budget"), and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
+**Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `heap_pinned` (or `heap_not_pinned`), `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `sample_invalid`, `samples_missed`, `outbox_overflow`, `agent_stop`, the memory and TLS diagnostics `tls_heap_baseline`, `tls_failed_heap`, `tls_enomem`, `ca_switch`, `py_heap_regrew` and `heap_short_restart` (see "Memory budget"), and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
 
 **Limits, stated plainly.** The clock is unset until NTP answers: readings sampled before the first sync are held in RAM (up to 48, then oldest dropped) and stamped from ticks once the clock is set — they are lost if power drops before that first sync. Floats are single precision on this build; values are quantised to integers at enqueue so the wire text is exact. The root filesystem is littlefs2 (`vfs.mount()` prints `[(<VfsLfs2>, '/')]`); temp-file/rename and NVS ordering keep a power cut from losing an unsent reading (at worst the backend sees a duplicate). The epoch is a uint32 on the wire, stored two's-complement in NVS. TLS verification is mandatory and has not been weakened for these runs.
 
@@ -459,9 +459,9 @@ The self-test checks the auth vectors from `schema/vectors/auth.json`, 64-bit cl
 | A TLS session open, one reading being sent | 23 kB free, largest block 17-18 kB | 54.7 of 75.9 kB live |
 | A TLS session open, a 20-reading batch (2,113 bytes) being sent | 23 kB free | 57.9 of 75.9 kB live |
 
-Two earlier settings of that one number are how this was found. With 30 kB given to Python, 12.6 kB of system heap was free with a session open and about 1 handshake in 100 failed (4 of 439 trusting the root, 2 of 216 trusting the intermediate): mbedTLS ran out of memory inside an RSA signature check (`MBEDTLS_ERR_MPI_ALLOC_FAILED`; the heap's low-water mark read 20 bytes) and usually reported it as "The certificate is not correctly signed by the trusted CA". With 12 kB, single readings were fine but the first 20-reading batch made the Python heap grow a second time, by 26.9 kB, in the middle of a request: 4.3 kB of system heap was left (largest block 1.9 kB), the write could not proceed, and the request held the uplink for 201 s before failing with `ETIMEDOUT`. Sampling carried on throughout and no reading was lost, but nothing was delivered until the board was reflashed.
+Two earlier settings of that one number are how this was found. With 30 kB given to Python, 12.6 kB of system heap was free with a session open and about 1 handshake in 100 failed (6 of 559 trusting the root, 2 of 226 trusting the intermediate): mbedTLS ran out of memory inside an RSA signature check (`MBEDTLS_ERR_MPI_ALLOC_FAILED`; the heap's low-water mark read 20 bytes) and usually reported it as "The certificate is not correctly signed by the trusted CA". With 12 kB, single readings were fine but the first 20-reading batch made the Python heap grow a second time, by 26.9 kB, in the middle of a request: 4.3 kB of system heap was left (largest block 1.9 kB), the write could not proceed, and the request held the uplink for 201 s before failing with `ETIMEDOUT`. Sampling carried on throughout and no reading was lost, but nothing was delivered until the board was reflashed.
 
-With 20 kB: 702 handshakes in 58 minutes at a 5 s interval, none failed and the board did not restart (2026-12-09, lab Wi-Fi), against 6 failures in 655 handshakes with 30 kB. Backlogs of 63 and 88 readings, forced by disabling the device in the registry for a few minutes, drained in order in 20-reading batches at about 1 s a request.
+With 20 kB: 702 handshakes in 58 minutes at a 5 s interval, none failed and the board did not restart (2026-12-09, lab Wi-Fi), against 8 failures in 862 handshakes with 30 kB. Backlogs of 63 and 88 readings, forced by disabling the device in the registry for a few minutes, drained in order in 20-reading batches at about 1 s a request.
 
 What keeps it from happening again, in the order it acts:
 
@@ -510,7 +510,7 @@ device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor d
 device/esp32/      ESP32+BME280 MicroPython firmware: flcore/flapp (portable logic), storage, bme280, flmain (board wiring), selftest
 device/tests/      pytest suites for the agent and the firmware (firmware covered under CPython, no hardware)
 bench/             plan.json and results/ (raw per-request data, committed)
-scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), esp32-deploy.sh, esp32-wifi.sh, e2e-local.sh, check-repo.sh
+scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), esp32-deploy.sh, esp32-ca.py, esp32-wifi.sh, e2e-local.sh, check-repo.sh
 docs/              DEMO.md, ARCHITECTURE.md, FIELD-NOTES.md
 ```
 
@@ -526,14 +526,14 @@ cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
 ruff check . && python -m pytest          # 465 tests
 
-scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
+cd .. && scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```
 
 CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above on every push, on Python 3.11 and 3.13, plus a check that no credential or environment file is tracked.
 
 ## Limits and known gaps
 
-- **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs) and nothing else. Latency, cold starts, alarm timing and the behaviour of the shared actor are only real on Telnyx. What has been checked without an account: the manifests and both entry points build with the real `telnyx-edge` bundler (`telnyx-edge dev --generate-only`), the built ingest bundle resolves its bindings through `@telnyx/edge-runtime`, and the SIM fields the code reads match the types in the `telnyx` SDK the binding returns.
+- **The local backend is not the platform.** `edge/local/fakes.ts` reproduces the properties the code relies on (one call at a time per actor, all-or-nothing commits, one alarm per instance, KV TTLs, the actor codec's refusal of repeated references, and a WebSocket modelled from the platform documentation) and nothing else. Latency, cold starts, alarm timing and the behaviour of the shared actor are only real on Telnyx. What has been checked without an account: the manifests and both entry points build with the real `telnyx-edge` bundler (`telnyx-edge dev --generate-only`), the built ingest bundle resolves its bindings through `@telnyx/edge-runtime`, and the SIM fields the code reads match the types in the `telnyx` SDK the binding returns.
 - **A phone is a noisy router.** The iPhone uses the same SIM for its own traffic, which makes SIM-side byte accounting harder than with a dedicated modem. BENCHMARK.md treats this as its main threat to validity.
 - **The MQTT path has run on the platform from the simulator only.** Neither the ESP32 firmware nor the laptop agent's normal send loop uses it. Observed on the deployed functions: the signed handshake and its refusals, PUBACK and replies, duplicates across both transports, takeover (4004), topic refusal (4003), the 10 s CONNECT deadline (4000), and revocation on an open connection (a disabled device was cut with 4005 after 32 s, which also shows the actor reads the registry in KV itself, so a config change reaches an open connection as fast as it reaches HTTPS). Not exercised there: the 3,600 s connection limit, a deploy cutting sockets, the frame and queue limits. Lines the actor logs do not show up in `telnyx-edge logs`, so on the platform the MQTT path is visible through the front door's `mqtt_upgrade` line and the device's state, not through per-publish log lines.
 - **The Linux sensor driver** is tested against a fixture tree, not on a physical board.
@@ -545,7 +545,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 
 `opencode.json` and `tui.json` enable [`@telnyx/opencode`](https://www.npmjs.com/package/@telnyx/opencode), which adds Telnyx Inference as an OpenCode provider and sets a Telnyx-hosted model as the default. Log in once with `opencode auth login --provider telnyx --method "API Key"`, then `opencode` in this directory uses it.
 
-The default model in `opencode.json` is `telnyx/moonshotai/Kimi-K2.6`, one of the five the plugin enables out of the box at version 0.1.5. The brief's examples use `telnyx/moonshotai/Kimi-K3`; run `/telnyx` in the TUI to see what the account offers and change `model` to match what was actually used.
+The model in `opencode.json` is `telnyx/moonshotai/Kimi-K3`, the one the brief's examples use. The plugin at version 0.1.5 enables five models out of the box with `telnyx/moonshotai/Kimi-K2.6` as its default, and Kimi-K3 is not among them: it has to be added in `~/.config/opencode/telnyx-models.json`. Run `/telnyx` in the TUI to see what the account offers.
 
 > **TODO(author):** draft, written from this project's logs, measurements and commits. Check every line, put it in your own words, then delete this marker.
 
@@ -555,7 +555,7 @@ This project was built with two AI coding tools, and the history shows which did
 |---|---|---|
 | `bd956b9` to `3de7604` (2026-12-07) | The two Edge functions and the shared backend logic, the laptop agent, the simulator, the benchmark harness, the first docs, three audit rounds | Claude Code (Anthropic), before OpenCode was set up for this repo |
 | `e0573d6`, `4ed1fa5`, `63dd775`, `44ee039`, `c17f8c2` (2026-12-08) | The schema change for humidity and pressure, the first deploy to Edge Compute and the two fixes it needed, the ESP32 firmware and getting it through TLS, the demo script | OpenCode on Telnyx Inference through `@telnyx/opencode`: Kimi-K3 and Kimi-K2.6. Each commit message names the model. Claude Code wrote the briefs for these sessions, reviewed the output, ran the tests and took the measurements on the board |
-| `7ae7845` onward (2026-12-09) | The test race fix, the full simulator run on the deployed backend, the TLS memory diagnosis and fix on the ESP32, the MQTT-over-WebSocket path, the docs that go with them | Claude Code |
+| `7ae7845` onward (from the evening of 2026-12-08) | The test race fix, the full simulator run on the deployed backend, the TLS memory diagnosis and fix on the ESP32, the MQTT-over-WebSocket path, the docs that go with them | Claude Code |
 
 What using Telnyx Inference through OpenCode was like, as observed:
 
