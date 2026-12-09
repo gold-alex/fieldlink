@@ -1,7 +1,7 @@
 # What does one telemetry report cost over a Telnyx SIM?
 
 > **Status: methodology and harness are final; the cellular results are not in yet.**
-> Every number that belongs to a result is marked `TODO(author)` below. Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback only, to check that it records and summarises correctly; those numbers are not results and are not kept.
+> Every number that belongs to a result is marked `TODO(author)` below. Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
 
 ## The question
 
@@ -129,6 +129,10 @@ TODO(author): `summary.md` of the `probe` run.
 
 TODO(author): the SIM delta, the device-side total, the ratio, and how much of the SIM delta the idle control says was not telemetry.
 
+### The ESP32 against the SIM counter
+
+TODO(author): with the board as the only client of the hotspot, reporting one reading every 10 s for 30 minutes (180 reports): the SIM counter before and after (`./fieldlink state esp32-01 --json`, field `sim.consumed_mb`, read again 10 minutes after stopping), the number of readings the backend accepted in that window, and the quotient in bytes per report. Subtract nothing; put the idle-control rate next to it. This is the only number here measured on the demo device, and it has the SIM counter's resolution, not the harness's.
+
 ### Cost per device per month
 
 TODO(author): the projection table from `bench report`, with the rate you used and where it came from.
@@ -153,4 +157,5 @@ These hold whatever the numbers turn out to be.
 10. **The harness uses the link it is measuring.** Reading the SIM counter means calling fleet-api, over the same hotspot, on connections the device-side byte counter does not see. `meta.json` records how many such calls a run made (`harness_api_calls`), the report says so next to the ratio, and the ratio is therefore an upper bound on protocol overhead rather than a measurement of it.
 11. **Megabytes.** Device-side totals are in 10^6-byte megabytes. The SIM counter is taken at face value; if the platform's megabyte is 2^20 bytes, the SIM/device ratio shown is 4.9 % low. TODO(author): confirm which from a Wireless Detail Record and say so here.
 12. **Failed requests are left out of the byte means.** Each table gives `n ok / sent`. A cell with many failures understates what that strategy costs, because a failed handshake still went over the air.
-13. **Loopback proves the harness, nothing more.** CI runs the harness against a local server on every push so that the tool stays honest. Those runs are labelled `NOT-CELLULAR` in their own metadata and are discarded.
+13. **The instrument is not the demo device.** The harness runs in the laptop agent (CPython, OpenSSL, TLS 1.3), because that is where every byte can be counted and the connection strategy varied. The ESP32 firmware speaks the same HTTP and JSON through mbedTLS, negotiates TLS 1.2 with this endpoint, and opens a new connection for every report (an open TLS session leaves the board about 11 kB of free system heap, so the firmware does not hold one between reports). Its handshake is not byte-for-byte the laptop's, and the board cannot count TLS records. So the per-strategy numbers describe the protocol on this endpoint as measured from the laptop; what the board itself costs is measured separately, from the SIM counter alone (see "The ESP32 against the SIM counter").
+14. **Loopback proves the harness, nothing more.** CI runs the harness against a local server on every push so that the tool stays honest. Those runs are labelled `NOT-CELLULAR` in their own metadata and are discarded.
