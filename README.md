@@ -91,7 +91,7 @@ Both commands work unchanged against a deployed backend: point the three variabl
 | Telnyx account | with a payment method, and an API key for the `telnyx-edge` CLI | |
 | SIM | A Telnyx eSIM: Mission Control → Wireless → SIM Cards → buy an eSIM. Put it in a SIM card group with a small data limit so a mistake cannot run up a bill | eSIM in a SIM card group limited to 512 MB |
 | Cellular router | An unlocked, eSIM-capable iPhone sharing its Telnyx line through Personal Hotspot. Any LTE router or modem that takes a Telnyx SIM takes its place without code changes (set `expected_gateway` on the board, or `--cellular-gateway` on the laptop agent, to its LAN address) | TODO(author): iPhone model, iOS version, modem firmware (Settings → General → About) |
-| Device and sensor | An ESP32 dev board with a BME280 (temperature, humidity, pressure) on I2C, running MicroPython. Four jumper wires, no soldering | Inland ESP32 dev board (ESP32-D0WD-V3), MicroPython v1.29.0 `ESP32_GENERIC`, BME280 at I2C address `0x77` |
+| Device and sensor | An ESP32 dev board with a BME280 (temperature, humidity, pressure) on I2C, running MicroPython. Four jumper wires | Inland ESP32 dev board (ESP32-D0WD-V3), MicroPython v1.29.0 `ESP32_GENERIC`, BME280 at I2C address `0x77` |
 | Link between them | The hotspot's Wi-Fi. The ESP32 radio is 2.4 GHz only, so the phone needs "Maximize Compatibility" on | TODO(author) |
 | Laptop | Flashes the board, runs the admin CLI and the dashboard, and runs the benchmark (tethered to the phone by USB for that). It is not in the telemetry path of the demo | TODO(author): model, OS version |
 | Tools | Node 22.12+, Python 3.11+, [`telnyx-edge`](https://developers.telnyx.com/docs/edge-compute) 0.8.0+ | |
