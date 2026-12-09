@@ -2,7 +2,7 @@
 
 Ten minutes, live, on the real device and the real SIM. Each step says what to do, what should appear, and what it demonstrates. Steps 1 to 7 are the required demo; 8 and 9 are there if time allows.
 
-> **Not yet rehearsed end to end over the SIM.** Each "expect" below is what the code is built to do, and what the deployed backend did with the board on Wi-Fi, for 20 minutes over the SIM, and under the simulator. Step 5 depends on the phone (see the note there) and is the one to try first.
+> **Rehearsed in parts over the SIM, not yet end to end in one sitting.** On 2026-12-09 the board reported over the Telnyx SIM for 20 minutes, and in a later run came back by itself from a 15-second Airplane Mode toggle with nothing lost (step 5; the note there says what it logged). The other "expect" lines are what the code is built to do and what the deployed backend did with the board on Wi-Fi and under the simulator.
 
 ## Before the call
 
@@ -63,12 +63,12 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 (Airplane Mode, not just the hotspot switch: with only the hotspot off the phone keeps its own data session, so the SIM still looks connected and the honest diagnosis is "device silent".)
 
 **Expect:**
-- T1: `wifi_reconnect`, then `wifi_join_failed` repeating while the hotspot is gone. There is no `send_failed`: Airplane Mode takes the hotspot down with it, the board knows it has no network and does not try. It keeps sampling and queues readings to flash (`outbox.txt`). (`path_blocked` is a different case: the board joined a network whose gateway is not the phone's.)
+- T1: `wifi_reconnect`, then `wifi_join_failed` repeating while the hotspot is gone. A request already in flight when the hotspot drops shows one `send_failed` (stage `dns`); after that there are none: Airplane Mode takes the hotspot down with it, the board knows it has no network and does not try. It keeps sampling and queues readings to flash (`outbox.txt`). (`path_blocked` is a different case: the board joined a network whose gateway is not the phone's.)
 - Dashboard, after about 20 s: `Device silent`. Recent events: `device offline after 20 s of silence`. Nothing called in to cause that; the actor's alarm fired.
 - T3, while it is down: `./fieldlink diagnose esp32-01` → `NO_DATA_SESSION (layer: network)` once the Wireless API shows the SIM detached. Until it does, the verdict is `DEVICE_SILENT`; say which one you got and why.
 - Back on the network: T1 shows `wifi_joined`, then one or more `sent` lines with `n` up to 20 (the firmware batches at most 20 readings per request); the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch. `./fieldlink state esp32-01` shows `gaps open 0`.
 
-> Rehearse this step on the real phone. Whether the board finds the hotspot again by itself after Airplane Mode has not been tried; if it does not rejoin within a minute, open Settings → Personal Hotspot on the phone and leave that screen open.
+> Seen once over the SIM (2026-12-09, a 15 s toggle at 21:42 UTC, the phone left on the Personal Hotspot screen; log in [`bench/results/20261209T213456Z-esp32-session-closed/board.log`](../bench/results/20261209T213456Z-esp32-session-closed/board.log)): one `send_failed` at stage `dns`, `wifi_reconnect`, a `fatal` (`Wifi Internal State Error`) and an automatic restart, `wifi_joined` 16 s after the failed request, three `ntp_failed` before `ntp_synced`, then a `sent` with `n` 3. That is 37 s from the failed request to the backlog being accepted, and `gaps open 0` afterwards. The dashboard and `diagnose` lines above were not watched during it, and a 30 s outage has not been tried: on a longer one expect `wifi_join_failed` repeating, with the same `fatal` and restart about every half minute, as the board does at power-up with no hotspot. If it does not rejoin within a minute, open Settings → Personal Hotspot on the phone and leave that screen open.
 
 **Say:** sampling and sending are decoupled: the sampler runs on its own timer, so a send that hangs in the dead zone does not cost a single reading. The outbox is in flash (`outbox.txt` and NVS for `seq`/`epoch`), the backlog goes out oldest first in batches of at most 20, and the readings keep the time they were taken.
 
