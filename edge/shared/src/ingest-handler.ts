@@ -19,9 +19,10 @@
  * local dev server, and in unit tests.
  */
 import { type DeviceNamespaceLike } from "./actor-contract";
-import { deriveDeviceSecret, parseAuthHeader, verify } from "./auth";
+import { parseAuthHeader } from "./auth";
+import { UNAUTHORIZED_BODY, applyAuthenticated, logIngest, newRequestId, verifyDevice } from "./ingest-core";
 import { type Logger } from "./log";
-import { MAX_BODY_BYTES, parseEnvelope } from "./protocol";
+import { MAX_BODY_BYTES } from "./protocol";
 import { type Registry } from "./registry";
 
 export interface IngestDeps {
@@ -49,7 +50,7 @@ function json(status: number, body: unknown, extraHeaders: Record<string, string
 function requestId(req: Request): string {
   const given = req.headers.get("x-request-id");
   if (given && /^[A-Za-z0-9._-]{1,64}$/.test(given)) return given;
-  return crypto.randomUUID().replaceAll("-", "").slice(0, 12);
+  return newRequestId();
 }
 
 /** Read the body, giving up as soon as it is larger than `max` bytes. null means too large. */
@@ -95,17 +96,14 @@ export async function handleIngest(req: Request, deps: IngestDeps): Promise<Resp
     fields: Record<string, unknown> = {},
     headers: Record<string, string> = {},
   ): Response => {
-    // A kid with no master key may be this deployment missing a secret, so it
-    // is logged as an error even though the caller only sees the usual 401.
-    const level =
-      status >= 500 || fields.reason === "master_key_missing" ? "error" : status >= 400 ? "warn" : "info";
-    deps.log(level, "ingest", {
-      req_id: reqId,
-      device_id: deviceId,
+    logIngest(deps.log, {
+      transport: "https",
+      reqId,
+      deviceId,
       status,
       outcome,
-      latency_ms: deps.now() - recvMs,
-      ...fields,
+      latencyMs: deps.now() - recvMs,
+      fields,
     });
     return json(status, status === 200 ? body : { ...body, req_id: reqId }, headers);
   };
@@ -121,16 +119,7 @@ export async function handleIngest(req: Request, deps: IngestDeps): Promise<Resp
   // be used to find out which device ids exist. The precise reason is logged.
   let bytesIn = 0;
   const unauthorized = (reason: string, extra: Record<string, unknown> = {}) =>
-    finish(
-      401,
-      "rejected",
-      {
-        ok: false,
-        error: "unauthorized",
-        hint: "Authorization: TLM1 <device_id>:<kid>:<base64url HMAC-SHA256>; see README 'Auth scheme'",
-      },
-      { reason, bytes_in: bytesIn, ...extra },
-    );
+    finish(401, "rejected", UNAUTHORIZED_BODY, { reason, bytes_in: bytesIn, ...extra });
 
   // The header is checked before a single body byte is read: a caller with no
   // credential costs one header parse, not a buffered upload.
@@ -151,165 +140,35 @@ export async function handleIngest(req: Request, deps: IngestDeps): Promise<Resp
   if (raw === null) return tooLarge(MAX_BODY_BYTES + 1);
   bytesIn = raw.byteLength;
 
-  // Decided by the key id alone, before the registry is consulted, so the
-  // answer is the same whether or not the device exists. Usually this is a
-  // caller inventing a kid. If it is this deployment missing a secret, every
-  // device on that kid lands here: the reason and kid are in the log line, the
-  // canary fails with this same 401, and devices keep their readings on a 401.
-  const master = deps.masterKey(auth.kid);
-  if (!master) return unauthorized("master_key_missing", { kid: auth.kid });
+  // Key id, registry entry, signature over the bytes as received, enabled flag:
+  // the same checks, in the same order, as the MQTT front door (verifyDevice).
+  const verified = await verifyDevice(auth, raw, deps);
+  if (!verified.ok) {
+    if (verified.status === 503) {
+      return finish(503, "error", { ok: false, error: "registry_unavailable" }, {
+        reason: verified.reason,
+        error: verified.error,
+        bytes_in: bytesIn,
+      }, { "retry-after": "10" });
+    }
+    if (verified.status === 403) {
+      return finish(403, "rejected", { ok: false, error: "device_disabled" }, { reason: verified.reason, bytes_in: bytesIn });
+    }
+    return unauthorized(verified.reason, verified.extra);
+  }
+  const { record } = verified;
 
-  let record;
-  try {
-    record = await deps.registry.getDevice(auth.deviceId);
-  } catch (err) {
-    // The registry is unreachable and this device is not in the cache. That is
-    // our outage, not a bad credential: tell the device to keep its readings.
-    return finish(503, "error", { ok: false, error: "registry_unavailable" }, {
-      reason: "kv_read_failed",
-      error: err instanceof Error ? err.message : String(err),
-      bytes_in: bytesIn,
-    }, { "retry-after": "10" });
-  }
-  if (!record) return unauthorized("unknown_device");
-  if (record.kid !== auth.kid) return unauthorized("wrong_kid");
-  const secret = deriveDeviceSecret(master, record.device_id, record.key_gen);
-  // Verified over the bytes as received, before anything tries to decode them.
-  if (!verify(secret, auth, raw)) return unauthorized("bad_signature");
-  if (!record.enabled) {
-    return finish(403, "rejected", { ok: false, error: "device_disabled" }, { reason: "device_disabled", bytes_in: bytesIn });
-  }
-
-  const stub = deps.devices.idFromName(record.device_id);
-  let body: string;
-  try {
-    body = new TextDecoder("utf-8", { fatal: true }).decode(raw);
-  } catch {
-    await stub.noteRejected("invalid_utf8", recvMs).catch(() => {});
-    return finish(400, "rejected", { ok: false, error: "malformed_json", details: ["body is not valid UTF-8"] }, {
-      reason: "invalid_utf8",
-      bytes_in: bytesIn,
-    });
-  }
-
-  // --- validate ---------------------------------------------------------------
-  const parsed = parseEnvelope(body);
-  if (!parsed.ok) {
-    await stub.noteRejected(parsed.error, recvMs).catch(() => {});
-    return finish(400, "rejected", { ok: false, error: parsed.error, details: parsed.details }, {
-      reason: parsed.error,
-      details: parsed.details,
-      bytes_in: bytesIn,
-    });
-  }
-  const { envelope, rejected } = parsed;
-  if (envelope.device_id !== auth.deviceId) {
-    await stub.noteRejected("device_id_mismatch", recvMs).catch(() => {});
-    return finish(400, "rejected", { ok: false, error: "device_id_mismatch" }, {
-      reason: "device_id_mismatch",
-      bytes_in: bytesIn,
-    });
-  }
-
-  // --- apply ------------------------------------------------------------------
-  const { config, problems } = await deps.registry.getConfig();
-  const seqs = envelope.readings.map((r) => r.seq);
-  const tsMax = envelope.readings.reduce((m, r) => Math.max(m, r.ts), 0);
-  const tsMin = envelope.readings.reduce((m, r) => Math.min(m, r.ts), Number.POSITIVE_INFINITY);
-  const common = {
-    bytes_in: bytesIn,
-    n: envelope.readings.length + rejected.length,
-    ...(seqs.length === 1
-      ? { seq: seqs[0] }
-      : seqs.length > 1
-        ? { seq_min: Math.min(...seqs), seq_max: Math.max(...seqs) }
-        : {}),
-    epoch: envelope.epoch,
+  // Decode, validate, apply and describe the outcome: shared with the MQTT path.
+  const result = await applyAuthenticated({
+    raw,
+    // The id the request was signed as: what the envelope must name.
+    deviceId: auth.deviceId,
     kid: auth.kid,
-    ...(problems.length > 0 ? { config_problems: problems } : {}),
-  };
-
-  let reply;
-  try {
-    reply = await stub.ingest({
-      input: {
-        epoch: envelope.epoch,
-        ...(envelope.sent_ts !== undefined ? { sent_ts: envelope.sent_ts } : {}),
-        readings: envelope.readings,
-        recv_ms: recvMs,
-        rejected_count: rejected.length,
-        ...(rejected.length > 0
-          ? {
-              rejected_seqs: rejected.flatMap((r) => (r.seq === null ? [] : [r.seq])),
-              rejected_reason: (rejected[0]?.reason ?? "").slice(0, 200),
-            }
-          : {}),
-        kid: auth.kid,
-        key_gen: record.key_gen,
-        sim_card_id: record.sim_card_id,
-      },
-      acks: envelope.acks ?? [],
-      config,
-    });
-  } catch (err) {
-    const e = err instanceof Error ? err : new Error(String(err));
-    return finish(503, "error", { ok: false, error: "actor_unavailable" }, {
-      ...common,
-      reason: "actor_call_failed",
-      error_name: e.name,
-      error: e.message,
-    }, { "retry-after": "5" });
-  }
-
-  const { counts } = reply;
-  // Readings the actor refused (an implausible seq) join the ones validation refused.
-  const refused = [
-    ...rejected.map((r) => ({ seq: r.seq, reason: r.reason })),
-    ...reply.results
-      .filter((r) => r.outcome === "seq_jump")
-      .map((r) => ({ seq: r.seq as number | null, reason: "seq is implausibly far ahead of the last one accepted" })),
-  ];
-  const outcome =
-    counts.stale_epoch > 0 && counts.accepted === 0
-      ? "stale_epoch"
-      : refused.length > 0 && counts.accepted === 0 && counts.duplicate === 0
-        ? "rejected"
-        : counts.accepted > 0 && counts.duplicate + refused.length === 0
-          ? "accepted"
-          : counts.accepted === 0 && refused.length === 0
-            ? "duplicate"
-            : "mixed";
-
-  const responseBody: Record<string, unknown> = {
-    ok: true,
-    accepted: counts.accepted,
-    duplicate: counts.duplicate,
-  };
-  if (counts.stale_epoch > 0) {
-    // Not "duplicate": these were not stored and were never seen. The device is
-    // numbering from an epoch older than the one on record (its store was
-    // re-created while its clock was behind). Telling it the epoch on record
-    // lets it move past it and send the same readings again, instead of
-    // deleting them on a 200.
-    responseBody.stale_epoch = counts.stale_epoch;
-    responseBody.epoch = reply.epoch;
-  }
-  if (refused.length > 0) responseBody.rejected = refused;
-  if (reply.alerts_active.length > 0) responseBody.alerts = reply.alerts_active;
-  if (reply.commands.length > 0) responseBody.cmds = reply.commands;
-
-  return finish(200, outcome, responseBody, {
-    ...common,
-    accepted: counts.accepted,
-    late: counts.late,
-    duplicate: counts.duplicate,
-    stale_epoch: counts.stale_epoch,
-    rejected: refused.length,
-    // Ingest lag: server receive time minus device timestamp. For a batch,
-    // the freshest and the oldest reading bound it.
-    ...(envelope.readings.length > 0 ? { lag_ms: recvMs - tsMax, lag_oldest_ms: recvMs - tsMin } : {}),
-    ...(envelope.sent_ts !== undefined ? { skew_ms: recvMs - envelope.sent_ts } : {}),
-    ...(reply.alerts_active.length > 0 ? { alerts: reply.alerts_active } : {}),
-    ...(reply.commands.length > 0 ? { cmds_sent: reply.commands.length } : {}),
+    keyGen: record.key_gen,
+    simCardId: record.sim_card_id,
+    recvMs,
+    target: deps.devices.idFromName(record.device_id),
+    getConfig: () => deps.registry.getConfig(),
   });
+  return finish(result.status, result.outcome, result.body, result.fields, result.headers);
 }

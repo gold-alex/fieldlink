@@ -11,14 +11,21 @@
  *            all; arguments and results cross the boundary by value, and a
  *            value whose graph contains a repeated reference is rejected, as
  *            the platform's actor codec does; one alarm per instance;
- *            `_`-prefixed methods are not callable
+ *            `_`-prefixed methods are not callable; a WebSocket upgrade passed
+ *            to a stub's fetch is handed to `webSocket(ws, req)`, each frame is
+ *            a turn of its own, and a frame sent from a handler leaves at once
+ *            (it is not held for the turn's commit)
  *   KV       string values, prefix list, TTL expiry
  *   SIM API  the fields sim.ts reads, plus enable / disable / standby
  *
  * For full fidelity run the real stack locally: `telnyx-edge dev` in
  * edge/ingest (needs Docker), or deploy with `telnyx-edge ship`.
  */
-import { type DeviceActorApi, type DeviceNamespaceLike } from "../shared/src/actor-contract";
+import {
+  type DeviceActorApi,
+  type DeviceNamespaceLike,
+  type DeviceSocketNamespaceLike,
+} from "../shared/src/actor-contract";
 import { type KvLike } from "../shared/src/registry";
 import { type SimApi } from "../shared/src/sim";
 
@@ -56,32 +63,190 @@ export function assertCodecEncodable(value: unknown): void {
 // Actor runtime
 // ---------------------------------------------------------------------------
 
+interface TurnStorage {
+  get(key: string): Promise<unknown>;
+  put(key: string, value: unknown): Promise<void>;
+  delete(key: string): Promise<boolean>;
+  deleteAll(): Promise<void>;
+  setAlarm(when: number): Promise<void>;
+  getAlarm(): Promise<number | null>;
+  deleteAlarm(): Promise<void>;
+}
+
 interface FakeInstance {
   committed: Map<string, unknown>;
   alarmAt: number | null;
   queue: Promise<unknown>;
-  actor: Record<string, unknown> | null;
+  /** The storage view of the turn in progress; null between turns. */
+  storage: TurnStorage | null;
+  /** The actor object, kept only while it holds a socket. */
+  resident: Record<string, unknown> | null;
+  sockets: Set<FakeActorSocket>;
 }
 
 // `any` because the real constructor takes the platform's ActorContext, which this fake only imitates.
 type ActorClass = new (ctx: any, env: any) => object;
 
+/** The platform's inbound frame limit; a larger frame closes the socket with 1009. */
+export const WS_MAX_FRAME_BYTES = 1024 * 1024;
+
+/** Whatever carries the bytes to the client: a real `ws` socket in the dev server, a recorder in tests. */
+export interface SocketCarrier {
+  send(data: Uint8Array | string): void;
+  close(code: number, reason: string): void;
+}
+
+/** The client's side of an accepted fake socket: push what the client did. */
+export interface SocketFeed {
+  message(data: Uint8Array | string, isBinary: boolean): void;
+  /** The client closed, or the transport dropped (1006). */
+  closed(code: number, reason: string): void;
+  /** Resolves when every event pushed so far has been handled. */
+  idle(): Promise<void>;
+}
+
+type Listener = (...args: any[]) => unknown;
+
+/**
+ * The socket object an actor's `webSocket(ws, req)` receives: the part of the
+ * Node `ws` API the platform documents (`on`, `send`, `close`, `readyState`,
+ * `protocol`). `send` goes out at once, during the turn, exactly as on the
+ * platform: it is not held back for the turn's commit.
+ */
+export class FakeActorSocket {
+  readonly OPEN = 1;
+  readyState = 1;
+  bufferedAmount = 0;
+  private listeners = new Map<string, Listener[]>();
+
+  constructor(
+    readonly protocol: string,
+    private readonly carrier: SocketCarrier,
+    private readonly onClosing: (sock: FakeActorSocket, code: number) => void,
+  ) {}
+
+  on(event: string, listener: Listener): this {
+    const list = this.listeners.get(event) ?? [];
+    list.push(listener);
+    this.listeners.set(event, list);
+    return this;
+  }
+
+  send(data: Uint8Array | string): void {
+    if (this.readyState !== 1) throw new Error("WebSocket is not open: readyState " + this.readyState);
+    this.carrier.send(typeof data === "string" ? data : Uint8Array.from(data));
+  }
+
+  close(code = 1005, reason = ""): void {
+    if (this.readyState !== 1) return;
+    this.readyState = 2;
+    this.carrier.close(code, reason);
+    this.onClosing(this, code);
+  }
+
+  /** Run every listener for an event, in order, awaiting each. Runtime use only. */
+  async emit(event: string, ...args: unknown[]): Promise<void> {
+    for (const listener of this.listeners.get(event) ?? []) await listener(...args);
+  }
+}
+
+/**
+ * What a stub's `fetch` resolves to for a WebSocket upgrade. Like the
+ * platform's handoff object it is not a Response: the function must return it
+ * untouched, and whoever serves the function (the dev server, a test) redeems
+ * it with `accept`. A copy is not redeemable, and it can be redeemed once.
+ */
+export class FakeWsHandoff {
+  constructor(private readonly open: (carrier: SocketCarrier, protocol: string) => SocketFeed) {
+    Object.freeze(this);
+  }
+
+  accept(carrier: SocketCarrier, protocol: string): SocketFeed {
+    if (handoffsTaken.has(this)) throw new Error("this WebSocket handoff was already redeemed");
+    handoffsTaken.add(this);
+    return this.open(carrier, protocol);
+  }
+}
+const handoffsTaken = new WeakSet<FakeWsHandoff>();
+
+/** Headers that describe the hop, not the application: the actor never sees them. */
+const HANDSHAKE_HEADERS = new Set([
+  "host",
+  "connection",
+  "keep-alive",
+  "proxy-connection",
+  "upgrade",
+  "transfer-encoding",
+  "te",
+  "trailer",
+  "sec-websocket-key",
+  "sec-websocket-version",
+  "sec-websocket-extensions",
+  "sec-websocket-protocol",
+  "sec-websocket-accept",
+]);
+
 export class FakeActorRuntime {
   private instances = new Map<string, FakeInstance>();
   private timer: ReturnType<typeof setInterval> | null = null;
 
+  /**
+   * @param env what the actor receives as `this.env`. Pass `{ FLEET_KV: kv }`
+   *   to model a runtime that resolves the function's KV binding inside
+   *   actors, or leave it empty to model one that does not.
+   */
   constructor(
     private readonly actorClass: ActorClass,
     private readonly now: () => number = Date.now,
+    private readonly env: Record<string, unknown> = {},
   ) {}
 
   private instance(name: string): FakeInstance {
     let inst = this.instances.get(name);
     if (!inst) {
-      inst = { committed: new Map(), alarmAt: null, queue: Promise.resolve(), actor: null };
+      inst = {
+        committed: new Map(),
+        alarmAt: null,
+        queue: Promise.resolve(),
+        storage: null,
+        resident: null,
+        sockets: new Set(),
+      };
       this.instances.set(name, inst);
     }
     return inst;
+  }
+
+  private construct(name: string, inst: FakeInstance): Record<string, unknown> {
+    // Storage only exists inside a turn. An actor that touches it from a
+    // timer or a callback that outlived its handler finds out here.
+    const turnStorage = (): TurnStorage => {
+      if (!inst.storage) throw new Error("actor storage used outside a turn");
+      return inst.storage;
+    };
+    const storage: TurnStorage = {
+      get: (key) => turnStorage().get(key),
+      put: (key, value) => turnStorage().put(key, value),
+      delete: (key) => turnStorage().delete(key),
+      deleteAll: () => turnStorage().deleteAll(),
+      setAlarm: (when) => turnStorage().setAlarm(when),
+      getAlarm: () => turnStorage().getAlarm(),
+      deleteAlarm: () => turnStorage().deleteAlarm(),
+    };
+    const open = () => [...inst.sockets].filter((sock) => sock.readyState === 1);
+    const ctx = {
+      id: name,
+      storage,
+      setAlarm: storage.setAlarm,
+      count: () => open().length,
+      sockets: () => open(),
+      broadcast: (data: Uint8Array | string) => {
+        const targets = open();
+        for (const sock of targets) sock.send(data);
+        return targets.length;
+      },
+    };
+    return new this.actorClass(ctx, this.env) as Record<string, unknown>;
   }
 
   /** Run one turn: serialised per instance, writes committed only on success. */
@@ -93,7 +258,7 @@ export class FakeActorRuntime {
       let cleared = false;
       let alarm: { at: number | null } | null = null;
 
-      const storage = {
+      inst.storage = {
         get: async (key: string) => {
           if (pending.has(key)) return structuredClone(pending.get(key));
           if (cleared || deleted.has(key)) return undefined;
@@ -122,23 +287,119 @@ export class FakeActorRuntime {
           alarm = { at: null };
         },
       };
-      const ctx = { id: name, storage, setAlarm: storage.setAlarm };
-      // A fresh object per turn: nothing kept on `this` survives, exactly the
-      // discipline the platform demands (only persisted state is real).
-      const actor = new this.actorClass(ctx, {}) as Record<string, unknown>;
+      // A fresh object per turn, so nothing kept on `this` survives: exactly
+      // the discipline the platform demands (only persisted state is real).
+      // The one exception is the platform's own: an instance holding a socket
+      // stays in memory for as long as the socket is open.
+      const actor = inst.resident ?? this.construct(name, inst);
 
-      const value = await run(actor); // a throw here skips the commit below
-      if (cleared) inst.committed.clear();
-      for (const key of deleted) inst.committed.delete(key);
-      for (const [key, v] of pending) inst.committed.set(key, v);
-      if (alarm) inst.alarmAt = (alarm as { at: number | null }).at;
-      return value;
+      try {
+        const value = await run(actor); // a throw here skips the commit below
+        if (cleared) inst.committed.clear();
+        for (const key of deleted) inst.committed.delete(key);
+        for (const [key, v] of pending) inst.committed.set(key, v);
+        if (alarm) inst.alarmAt = (alarm as { at: number | null }).at;
+        return value;
+      } finally {
+        inst.storage = null;
+      }
     });
     inst.queue = result.catch(() => {});
     return result;
   }
 
-  namespace(): DeviceNamespaceLike {
+  /**
+   * Hand a WebSocket to the actor, as the platform does once the function has
+   * returned a stub's `fetch` result for an upgrade. Reproduced because the
+   * MQTT path depends on it: `webSocket(ws, req)` runs once; each frame, and
+   * the close, is then its own turn, serialised with RPC calls and the alarm;
+   * a message handler that throws commits nothing and closes the socket with
+   * 1011; a frame over 1 MiB closes it with 1009; the instance stays resident
+   * while a socket is open. Not reproduced: the 256-event queue limit, the
+   * one-hour duration budget, the cross-site hop.
+   */
+  private openSocket(name: string, req: Request, carrier: SocketCarrier, protocol: string): SocketFeed {
+    const inst = this.instance(name);
+    let last: Promise<unknown> = Promise.resolve();
+    const track = (p: Promise<unknown>) => {
+      last = p.catch(() => {});
+    };
+    const teardown = (sock: FakeActorSocket, code: number) => {
+      track(
+        this.turn(name, async () => {
+          sock.readyState = 3;
+          inst.sockets.delete(sock);
+          await sock.emit("close", code, Buffer.alloc(0));
+        }).finally(() => {
+          // After the last socket's close handler the instance is ordinary again: evictable.
+          if (inst.sockets.size === 0) inst.resident = null;
+        }),
+      );
+    };
+    const sock = new FakeActorSocket(protocol, carrier, teardown);
+    inst.resident ??= this.construct(name, inst);
+    inst.sockets.add(sock);
+
+    track(
+      this.turn(name, async (actor) => {
+        const handler = actor.webSocket;
+        if (typeof handler !== "function") {
+          sock.close(1011, "actor has no webSocket handler");
+          return;
+        }
+        await (handler as (ws: unknown, req: Request) => unknown).call(actor, sock, req);
+      }).catch(() => sock.close(1011, "webSocket handler threw")),
+    );
+
+    return {
+      message: (data, isBinary) => {
+        const bytes = typeof data === "string" ? Buffer.from(data, "utf8") : Buffer.from(data);
+        if (bytes.length > WS_MAX_FRAME_BYTES) {
+          sock.close(1009, "frame exceeds 1 MiB");
+          return;
+        }
+        track(
+          this.turn(name, async () => {
+            if (sock.readyState !== 1) return; // closed while this frame was queued
+            await sock.emit("message", bytes, isBinary);
+          }).catch(() => sock.close(1011, "message handler threw")),
+        );
+      },
+      closed: (code) => {
+        if (sock.readyState === 3) return;
+        const wasOpen = sock.readyState === 1;
+        sock.readyState = 2;
+        if (wasOpen) teardown(sock, code);
+      },
+      idle: async () => {
+        // Handling an event can queue another (a close from inside a handler).
+        for (let seen: unknown = null; seen !== last; ) {
+          seen = last;
+          await last;
+        }
+      },
+    };
+  }
+
+  /** `stub.fetch(req)`: an upgrade resolves to a handoff, anything else runs the actor's fetch(). */
+  private fetchStub(name: string, req: Request): Promise<Response> {
+    if (req.headers.get("upgrade")?.toLowerCase() === "websocket") {
+      const headers = new Headers();
+      req.headers.forEach((value, key) => {
+        if (!HANDSHAKE_HEADERS.has(key) && !key.startsWith("x-tlnx-")) headers.set(key, value);
+      });
+      const forwarded = new Request(req.url, { method: req.method, headers });
+      const handoff = new FakeWsHandoff((carrier, protocol) => this.openSocket(name, forwarded, carrier, protocol));
+      return Promise.resolve(handoff as unknown as Response);
+    }
+    return this.turn(name, async (actor) => {
+      const handler = actor.fetch;
+      if (typeof handler !== "function") return new Response("Not Found", { status: 404 });
+      return (await (handler as (r: Request) => unknown).call(actor, req)) as Response;
+    });
+  }
+
+  namespace(): DeviceSocketNamespaceLike {
     return {
       idFromName: (name: string) =>
         new Proxy(
@@ -146,8 +407,9 @@ export class FakeActorRuntime {
           {
             get: (_target, method) => {
               if (typeof method !== "string" || method === "then") return undefined;
+              if (method === "fetch") return (req: Request) => this.fetchStub(name, req);
               return (...args: unknown[]) => {
-                if (method.startsWith("_")) {
+                if (method.startsWith("_") || method === "webSocket") {
                   const err = new Error(`method '${method}' is private`);
                   err.name = "ActorPrivateMethodError";
                   return Promise.reject(err);
@@ -167,7 +429,7 @@ export class FakeActorRuntime {
               };
             },
           },
-        ) as DeviceActorApi,
+        ) as DeviceActorApi & { fetch(req: Request): Promise<Response> },
     };
   }
 
@@ -187,6 +449,11 @@ export class FakeActorRuntime {
 
   alarmAt(name: string): number | null {
     return this.instances.get(name)?.alarmAt ?? null;
+  }
+
+  /** Open sockets on one instance; exposed for tests. */
+  socketCount(name: string): number {
+    return [...(this.instances.get(name)?.sockets ?? [])].filter((sock) => sock.readyState === 1).length;
   }
 
   /** Poll for due alarms, as the platform's scheduler would. */

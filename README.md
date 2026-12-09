@@ -52,6 +52,7 @@ cd edge && npm ci && npm run dev          # terminal 1: local backend
 ```
 FieldLink local backend (in-memory fakes; not the Telnyx platform)
   ingest     http://127.0.0.1:8787/v1/telemetry
+  mqtt       ws://127.0.0.1:8787/v1/mqtt
   dashboard  http://127.0.0.1:8788/#token=local-dev-admin-token
 ```
 
@@ -60,7 +61,7 @@ FieldLink local backend (in-memory fakes; not the Telnyx platform)
 export INGEST_URL=http://127.0.0.1:8787 FLEET_API_URL=http://127.0.0.1:8788 FLEET_ADMIN_TOKEN=local-dev-admin-token
 
 ./fieldlink sim stream --overtemp-at 20 --powerloss-at 50   # a pretend device; watch the dashboard
-./fieldlink sim all                                          # 12 end-to-end scenarios, about 2 s
+./fieldlink sim all                                          # 13 end-to-end scenarios, about 2 s
 ```
 
 `sim stream` sends synthetic readings as a device named `sim-demo` and injects an over-temperature excursion and a power cut on a timer. `sim all` is the test suite for the claims in this README:
@@ -267,6 +268,48 @@ curl -s -X POST "$INGEST_URL/v1/telemetry" -H "Authorization: TLM1 $DEVICE_ID:k1
 
 HMAC with a shared secret was chosen over mTLS or signed JWTs because it runs on anything (a microcontroller can compute HMAC-SHA256), costs 43 bytes per request, and needs no certificate lifecycle on the device. The trade-off is that the backend can forge device messages; for a single-tenant fleet that is acceptable.
 
+## MQTT over WebSocket (local backend only so far)
+
+The same envelopes can be published over MQTT 3.1.1 carried in a WebSocket, on `GET /v1/mqtt` of the ingest function. There is no broker: the connection ends in the device's own `Device` actor and every PUBLISH goes through the same validation, reducer, counters and log line as a POST (the log line says `"transport":"mqtt"`).
+
+**This path has been exercised against the local backend only.** It has not been deployed and has not run on Telnyx Edge Compute; the HTTPS path is the one the deployed functions and the ESP32 use. [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#the-mqtt-path) lists what was confirmed from the platform documentation and SDK and what is still an assumption.
+
+The WebSocket handshake is authenticated in the TLM1 form, signing one line instead of a body, with a key derived from the device secret for the handshake alone:
+
+```
+GET /v1/mqtt HTTP/1.1
+Upgrade: websocket
+Sec-WebSocket-Protocol: mqtt
+Authorization: TLM1 <device_id>:<kid>:<base64url(signature)>
+X-FieldLink-Connect: mqtt-connect <unix seconds>
+
+connect_key = HMAC_SHA256(device_secret, "fieldlink-mqtt-connect-v1")
+signature   = HMAC_SHA256(connect_key, "TLM1\n" + device_id + "\n" + kid + "\n" + "mqtt-connect <unix seconds>")
+```
+
+The separate key is what keeps the two credentials apart: a handshake signature does not verify as the signature of a POST body, and a body signature does not open a connection. `schema/vectors/mqtt-connect.json` is the vector both implementations are tested against.
+
+The server refuses a connect line more than 120 seconds from its own clock, with the same uniform 401 as any other authentication failure (403 for a disabled device, 426 without `Upgrade: websocket`). Unlike the POST path this is a freshness check, so a device needs a set clock to connect. After the handshake nothing is signed: TLS protects each publish, and a captured handshake can be replayed only inside that window, and only as a handshake.
+
+| | |
+|---|---|
+| Publish | `fl/<device_id>/t`, QoS 0 or 1, payload is the envelope JSON exactly as a POST body |
+| Reply | `fl/<device_id>/r`, QoS 0: the JSON a POST would have been answered with (`accepted`, `duplicate`, `cmds`, `alerts`, `stale_epoch`), sent just before the PUBACK |
+| PUBACK | sent after the actor has stored the reading. One documented gap: the platform does not hold a socket frame for the storage commit the way it holds an HTTP response, so after a connection that ended uncleanly a device publishes its last acknowledged batch again, first, on the next connection (the backend counts a duplicate). `mqttws.MqttUplink` does this |
+| Client id | must be the device id; clean session; no will, username or password. CONNECT must arrive within 10 s of the handshake |
+| One connection per device | a newly accepted connection closes the older one (4004). At most 16 MQTT packets per WebSocket frame |
+| Not offered | QoS 2, retained messages, wildcard or cross-device subscriptions, fan-out. It is a telemetry endpoint, not a general MQTT broker; anything outside the subset closes the connection with a 4000-range code and a reason |
+| Connection lifetime | at most one hour on the platform, and any deploy severs it; clients reconnect as a matter of course |
+| Fleet config on an open connection | within 15 s of a KV change if the actor can read KV, otherwise as of the handshake (at most one hour old). No deploy either way; the log line's `config_src` says which |
+
+`device/fieldlink/mqttws.py` is a client for it on the Python standard library alone: WebSocket handshake and framing, MQTT packets, `ws://` and certificate-verified `wss://`, and `MqttUplink`, which keeps one device's connection across reconnects, applies the re-publish rule above, and stops (`UplinkStopped`) instead of reconnecting after a close code that says reconnecting will not help (4000 to 4005). The simulator drives it:
+
+```bash
+./fieldlink sim mqtt     # signed handshake, QoS 1 publishes, duplicate, command on the reply topic, refusals, a dropped connection, a takeover
+```
+
+The scenario registers a throwaway device, checks that a badly signed and a stale handshake both get 401, that a handshake signed with the body key is refused and a handshake credential posted as a body is too, publishes readings and checks each reply and the actor's state through the fleet API, sends a duplicate over MQTT and again over HTTPS, receives a queued command on the reply topic and acknowledges it, and checks that publishing to another device's topic closes the connection. It then drops a connection without closing it and checks that the reconnect publishes the last acknowledged batch again, that the backend counts it as duplicates and that the stored readings are unchanged. Last, a second connection for the same device takes over, and the first uplink is checked to stop on the 4004 rather than reconnect. The ESP32 firmware does not use this path.
+
 ## The four hard inputs
 
 | Input | What happens | Proof |
@@ -370,6 +413,7 @@ esp32-01: HEALTHY  (layer: none, confidence: high)
 - **Data-usage awareness.** A warning when the SIM passes `data_warn_pct` (80%) of its limit, and another when a SIM has no limit at all.
 - **The network's view of the SIM.** `./fieldlink sim-sessions <device>` reads the SIM's connectivity log through the same binding: registrations and data sessions with radio technology, serving network, APN and assigned address. The benchmark stores it with every run.
 - **Actor state on demand.** `./fieldlink state <device>` prints what the device's actor holds: latest reading, rolling window, sequence tracking, alerts, pending commands.
+- **MQTT over WebSocket, with no broker.** `GET /v1/mqtt` ends in the device's own actor and feeds the same ingest code. Local backend only so far; see "MQTT over WebSocket" above.
 
 ## ESP32 + BME280 device
 
@@ -441,12 +485,14 @@ What I would change first:
 ```
 schema/            telemetry.v1.schema.json and cross-language test vectors
 edge/
-  shared/src/      protocol, auth, per-device state machine, diagnosis, metrics, dashboard (pure, no platform imports)
+  shared/src/      protocol, auth, per-device state machine, diagnosis, metrics, dashboard (pure, no platform imports);
+                   ingest-core.ts (what HTTPS and MQTT share), mqtt.ts (MQTT 3.1.1 packet codec), mqtt-session.ts, mqtt-upgrade.ts
   ingest/          telemetry-ingest function + the Device actor class     (telnyx.toml)
   api/             fleet-api function                                      (telnyx.toml)
-  local/           in-memory actor runtime, KV and SIM API; `npm run dev`
+  local/           in-memory actor runtime (RPC, alarms, WebSockets), KV and SIM API; `npm run dev`
   test/            vitest suites
-device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor drivers, simulator, benchmark harness
+device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor drivers, simulator, benchmark harness;
+                   mqttws.py (MQTT-over-WebSocket client, standard library only)
 device/esp32/      ESP32+BME280 MicroPython firmware: flcore/flapp (portable logic), storage, bme280, flmain (board wiring), selftest
 device/tests/      pytest suites for the agent and the firmware (firmware covered under CPython, no hardware)
 bench/             plan.json and results/ (raw per-request data, committed)
@@ -487,6 +533,7 @@ CI ([.github/workflows/ci.yml](.github/workflows/ci.yml)) runs all of the above 
 The default model in `opencode.json` is `telnyx/moonshotai/Kimi-K2.6`, one of the five the plugin enables out of the box at version 0.1.5. The brief's examples use `telnyx/moonshotai/Kimi-K3`; run `/telnyx` in the TUI to see what the account offers and change `model` to match what was actually used.
 
 > **TODO(author):** say plainly which parts of this project were built with which tools and models, and what that was like. Do not leave this section as it is.
+- **The MQTT path has not run on the platform.** `GET /v1/mqtt` is tested against the local actor runtime, where a WebSocket is modelled from the platform's documentation and the SDK source. Whether the actor can read KV directly (which decides how quickly a config change reaches an open connection: 15 seconds, or the life of the connection) is not settled by the documentation and is logged at run time. Neither the ESP32 firmware nor the laptop agent's normal send loop uses MQTT; only the simulator scenario does.
 
 ## License
 

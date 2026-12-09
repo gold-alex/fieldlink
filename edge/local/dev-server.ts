@@ -6,7 +6,8 @@
  * agent, the simulator and the benchmark harness have something to talk to
  * with no Telnyx account and no Docker.
  *
- *   http://127.0.0.1:8787   telemetry-ingest   (POST /v1/telemetry)
+ *   http://127.0.0.1:8787   telemetry-ingest   (POST /v1/telemetry, and
+ *                           GET /v1/mqtt: MQTT over WebSocket, plain ws:// here)
  *   http://127.0.0.1:8788   fleet-api          (dashboard, /v1/..., /metrics)
  *
  * State lives in memory and is gone when the process exits. This is a
@@ -14,7 +15,9 @@
  * `telnyx-edge ship`, and `telnyx-edge dev` is the higher-fidelity local run.
  */
 import * as http from "node:http";
-import { FakeActorRuntime, FakeKv, FakeSimApi } from "./fakes";
+import { type Duplex } from "node:stream";
+import { WebSocketServer } from "ws";
+import { FakeActorRuntime, FakeKv, FakeSimApi, FakeWsHandoff, WS_MAX_FRAME_BYTES } from "./fakes";
 
 const INGEST_PORT = Number(process.env.INGEST_PORT ?? 8787);
 const API_PORT = Number(process.env.API_PORT ?? 8788);
@@ -31,14 +34,19 @@ const DEV_DEVICE_ID = process.env.DEV_DEVICE_ID ?? "dev-device-01";
 
 type FetchHandler = { fetch(req: Request, env: unknown): Promise<Response> };
 
-async function toRequest(req: http.IncomingMessage, base: string): Promise<Request> {
-  const chunks: Buffer[] = [];
-  for await (const chunk of req) chunks.push(chunk as Buffer);
+function toHeaders(req: http.IncomingMessage): Headers {
   const headers = new Headers();
   for (const [k, v] of Object.entries(req.headers)) {
     if (typeof v === "string") headers.set(k, v);
     else if (Array.isArray(v)) headers.set(k, v.join(", "));
   }
+  return headers;
+}
+
+async function toRequest(req: http.IncomingMessage, base: string): Promise<Request> {
+  const chunks: Buffer[] = [];
+  for await (const chunk of req) chunks.push(chunk as Buffer);
+  const headers = toHeaders(req);
   const method = req.method ?? "GET";
   const hasBody = method !== "GET" && method !== "HEAD";
   return new Request(new URL(req.url ?? "/", base), {
@@ -70,6 +78,57 @@ function serve(port: number, handle: (req: Request) => Promise<Response>): Promi
   return new Promise((resolve) => server.listen(port, HOST, () => resolve(server)));
 }
 
+/**
+ * WebSocket upgrades, the way the platform's host treats them: the function's
+ * fetch runs once on the handshake request. If it returns the actor handoff,
+ * the upgrade is completed and the socket belongs to the actor from then on;
+ * if it returns an ordinary Response (401, 403, 426 ...), that is the answer
+ * and no handshake takes place. As on the platform, the first subprotocol the
+ * client offers is echoed and compression is never negotiated.
+ */
+function serveUpgrades(server: http.Server, port: number, handle: (req: Request) => Promise<Response>): void {
+  const wss = new WebSocketServer({
+    noServer: true,
+    perMessageDeflate: false,
+    maxPayload: WS_MAX_FRAME_BYTES,
+    handleProtocols: (offered) => [...offered][0] ?? false,
+  });
+  const refuse = async (socket: Duplex, response: Response) => {
+    const body = Buffer.from(await response.arrayBuffer());
+    const lines = [`HTTP/1.1 ${response.status} ${http.STATUS_CODES[response.status] ?? ""}`];
+    response.headers.forEach((v, k) => lines.push(`${k}: ${v}`));
+    lines.push(`content-length: ${body.length}`, "connection: close", "", "");
+    socket.end(Buffer.concat([Buffer.from(lines.join("\r\n")), body]));
+  };
+  server.on("upgrade", (req, socket, head) => {
+    void (async () => {
+      const request = new Request(new URL(req.url ?? "/", `http://${HOST}:${port}`), {
+        method: req.method ?? "GET",
+        headers: toHeaders(req),
+      });
+      const result: unknown = await handle(request);
+      if (!(result instanceof FakeWsHandoff)) {
+        await refuse(socket, result as Response);
+        return;
+      }
+      wss.handleUpgrade(req, socket, head, (ws) => {
+        const feed = result.accept(
+          { send: (data) => ws.send(data), close: (code, reason) => ws.close(code, reason) },
+          ws.protocol,
+        );
+        ws.on("message", (data, isBinary) => {
+          const bytes = Array.isArray(data) ? Buffer.concat(data) : Buffer.from(data as ArrayBuffer);
+          feed.message(bytes, isBinary);
+        });
+        ws.on("close", (code) => feed.closed(code, ""));
+        ws.on("error", () => feed.closed(1006, ""));
+      });
+    })().catch((err) => {
+      socket.end(`HTTP/1.1 500 Internal Server Error\r\nconnection: close\r\n\r\n${String(err)}`);
+    });
+  });
+}
+
 async function main(): Promise<void> {
   // Import after the environment is set: the entry points read it at call time,
   // but keeping the order explicit avoids surprises.
@@ -79,8 +138,15 @@ async function main(): Promise<void> {
   };
   const api = (await import("../api/src/index")) as unknown as { default: FetchHandler };
 
-  const actors = new FakeActorRuntime(ingest.Device);
   const kv = new FakeKv();
+  // The actor is given the KV binding too, which is how this code hopes the
+  // platform behaves (see Device._publish). Set DEV_ACTOR_KV=0 to run the
+  // other case: an actor that only has the config the handshake carried.
+  const actors = new FakeActorRuntime(
+    ingest.Device,
+    Date.now,
+    process.env.DEV_ACTOR_KV === "0" ? {} : { FLEET_KV: kv },
+  );
   const sims = new FakeSimApi();
   const devSim = sims.add({
     id: DEV_SIM_ID,
@@ -109,7 +175,8 @@ async function main(): Promise<void> {
   const ingestEnv = { DEVICES: devices, FLEET_KV: kv };
   const apiEnv = { FLEET_DEVICES: devices, FLEET_KV: kv, TELNYX: telnyx };
 
-  await serve(INGEST_PORT, (req) => ingest.default.fetch(req, ingestEnv));
+  const ingestServer = await serve(INGEST_PORT, (req) => ingest.default.fetch(req, ingestEnv));
+  serveUpgrades(ingestServer, INGEST_PORT, (req) => ingest.default.fetch(req, ingestEnv));
   await serve(API_PORT, async (req) => {
     const url = new URL(req.url);
     // Dev-only: change the fake SIM to rehearse SIM-side failures without a real one.
@@ -139,6 +206,7 @@ async function main(): Promise<void> {
     "",
     "FieldLink local backend (in-memory fakes; not the Telnyx platform)",
     `  ingest     http://${HOST}:${INGEST_PORT}/v1/telemetry`,
+    `  mqtt       ws://${HOST}:${INGEST_PORT}/v1/mqtt`,
     `  dashboard  http://${HOST}:${API_PORT}/#token=${process.env.FLEET_ADMIN_TOKEN}`,
     `  metrics    curl -H 'authorization: Bearer ${process.env.FLEET_ADMIN_TOKEN}' http://${HOST}:${API_PORT}/metrics`,
     "",

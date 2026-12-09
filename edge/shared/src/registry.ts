@@ -130,6 +130,18 @@ export class Registry {
     return record;
   }
 
+  /**
+   * Read a device past the cache, and cache the answer. For a caller that may
+   * hold newer evidence than the cached entry: the Device actor, when a
+   * connection the function authenticated disagrees with what is cached here.
+   * Throws if KV cannot be read: an expired entry is no answer to "is the
+   * cache wrong?".
+   */
+  async refreshDevice(deviceId: string): Promise<DeviceRecord | null> {
+    this.devices.delete(deviceId);
+    return this.getDevice(deviceId);
+  }
+
   /** Keep the cache bounded: anyone can make it grow by asking for ids that do not exist. */
   private evict(now: number): void {
     if (this.devices.size <= REGISTRY_CACHE_MAX) return;
@@ -196,16 +208,27 @@ export class Registry {
   }
 
   async getConfig(): Promise<{ config: FleetConfig; problems: string[] }> {
+    const value = await this.tryGetConfig();
+    if (value) return value;
+    // Config is never worth failing a reading over: keep the last known
+    // values, or the defaults, and say so in the log.
+    const fallback = this.config?.value.config ?? DEFAULT_CONFIG;
+    return { config: fallback, problems: ["config could not be read from KV; using last known values"] };
+  }
+
+  /**
+   * The cached config, or a fresh read; null when KV cannot be read. For a
+   * caller with a better fallback than the defaults: the Device actor on the
+   * MQTT path was handed a copy at the handshake.
+   */
+  async tryGetConfig(): Promise<{ config: FleetConfig; problems: string[] } | null> {
     const now = this.now();
     if (this.config && this.config.expires > now) return this.config.value;
     let raw: string | null;
     try {
       raw = await this.kv.get(CONFIG_KEY);
     } catch {
-      // Config is never worth failing a reading over: keep the last known
-      // values, or the defaults, and say so in the log.
-      const fallback = this.config?.value.config ?? DEFAULT_CONFIG;
-      return { config: fallback, problems: ["config could not be read from KV; using last known values"] };
+      return null;
     }
     const value = parseConfig(raw);
     this.config = { value, expires: now + CONFIG_CACHE_TTL_MS };

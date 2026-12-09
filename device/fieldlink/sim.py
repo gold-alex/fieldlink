@@ -14,6 +14,9 @@ executable form of the claims the README makes about duplicates, ordering,
 bursts and malformed input, and CI runs it against the local backend on every
 push. It works unchanged against a deployed backend.
 
+One scenario, ``mqtt``, sends the same envelopes over MQTT 3.1.1 in a WebSocket
+(``mqttws.py``) to ``/v1/mqtt`` under the ingest URL, and checks the same state.
+
 Simulated devices are named ``sim-...`` so their made-up data is recognisable,
 and are deleted when the scenario finishes (``--keep`` leaves them).
 """
@@ -31,7 +34,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from . import protocol
+from . import mqttws, protocol
 from .admin import ApiError, FleetApi
 from .sensors.synthetic import Synthetic
 from .transport import Uplink
@@ -506,6 +509,206 @@ def s_commands(ctx: Context) -> None:
     ctx.check.ok("ack recorded on the backend", stored["acked_ms"] is not None)
 
 
+def s_mqtt(ctx: Context) -> None:
+    """MQTT 3.1.1 over WebSocket into the same ingest: signed handshake, QoS 1, replies on fl/<id>/r."""
+    dev = ctx.device("mqtt")
+    other = ctx.device("mqtt-other")
+    url = mqttws.mqtt_url(ctx.ingest_url)
+    topic, replies = mqttws.telemetry_topic(dev.device_id), mqttws.reply_topic(dev.device_id)
+
+    def envelope(readings: list[dict[str, Any]], acks: list[str] | None = None) -> str:
+        return protocol.encode_envelope(dev.device_id, readings, sent_ts=now_ms(), acks=acks)
+
+    def refused(headers: dict[str, str]) -> tuple[int | None, str]:
+        """Status and body (without req_id) of a handshake that should not be accepted."""
+        client = mqttws.MqttWsClient(url)
+        try:
+            client.open(headers)
+        except mqttws.HandshakeRefused as e:
+            return e.status, json.dumps({k: v for k, v in e.json().items() if k != "req_id"}, sort_keys=True)
+        finally:
+            client.close()
+        return None, "the handshake was accepted"
+
+    # The door: the handshake is authenticated like an HTTPS request, and refused the same way.
+    bad_sig = refused(mqttws.handshake_headers("0" * 64, dev.device_id, dev.kid))
+    ctx.check.eq("handshake signed with the wrong secret -> 401", bad_sig[0], 401)
+    stale = refused(mqttws.handshake_headers(dev.secret, dev.device_id, dev.kid, int(time.time()) - 600))
+    ctx.check.eq("correctly signed handshake with a ten-minute-old timestamp -> 401", stale[0], 401)
+    https_status, https_401 = dev.send_raw(envelope([dev.reading(0)]), secret="0" * 64)
+    https_body = json.dumps({k: v for k, v in https_401.items() if k != "req_id"}, sort_keys=True)
+    ctx.check.ok(
+        "both refusals carry the same body as an HTTPS 401",
+        https_status == 401 and bad_sig[1] == stale[1] == https_body,
+        f"HTTPS {https_status}: {bad_sig[1]} / {stale[1]} / {https_body}",
+    )
+    # The handshake has its own key. A signature made with the device secret (the HTTPS
+    # body key) does not open a connection, and a handshake's signature is not a body's.
+    good = mqttws.handshake_headers(dev.secret, dev.device_id, dev.kid)
+    line = good[mqttws.CONNECT_HEADER]
+    body_keyed = {**good, "Authorization": protocol.auth_header(dev.secret, dev.device_id, dev.kid, line)}
+    ctx.check.eq("handshake signed with the HTTPS body key -> 401", refused(body_keyed)[0], 401)
+    replayed, _ = dev.send_raw(line, authorization=good["Authorization"])
+    ctx.check.eq("a handshake credential posted as an HTTPS body -> 401", replayed, 401)
+    ctx.check.ok("refused handshakes created no state", ctx.state(dev)["exists"] is False)
+
+    def publish(client: mqttws.MqttWsClient, body: str) -> dict[str, Any]:
+        """QoS 1 publish; returns once PUBACK has arrived, with the reply that preceded it."""
+        client.publish(topic, body)
+        message = client.inbox.popleft() if client.inbox else None
+        if message is None or message.topic != replies:
+            return {"_missing": "no reply on the reply topic before the PUBACK"}
+        reply = message.json()
+        return reply if isinstance(reply, dict) else {"_raw": reply}
+
+    client = mqttws.MqttWsClient(url)
+    try:
+        client.open(mqttws.handshake_headers(dev.secret, dev.device_id, dev.kid))
+        ctx.check.eq("WebSocket opened with subprotocol 'mqtt'", client.subprotocol, "mqtt")
+        client.connect(dev.device_id)
+        ctx.check.eq("subscribed to the reply topic at QoS 0", client.subscribe(replies), 0)
+
+        for seq in range(3):
+            reply = publish(client, envelope([dev.reading(seq, temp_c=20.0 + seq)]))
+            ctx.check.eq(
+                f"seq {seq}: PUBACK, and the HTTPS response body on the reply topic",
+                reply,
+                {"ok": True, "accepted": 1, "duplicate": 0},
+            )
+        st = ctx.state(dev)
+        ctx.check.eq("actor max_seq", st["summary"]["max_seq"], 2)
+        ctx.check.eq("actor accepted count", st["summary"]["counters"]["accepted"], 3)
+        ctx.check.eq("rolling window holds all three", [e["seq"] for e in st["window"]], [0, 1, 2])
+
+        again = envelope([dev.reading(2, temp_c=22.0)])
+        reply = publish(client, again)
+        ctx.check.eq(
+            "a repeated reading is acknowledged and reported as a duplicate",
+            (reply.get("accepted"), reply.get("duplicate")),
+            (0, 1),
+        )
+        status, body = dev.send([dev.reading(1)])
+        ctx.check.eq(
+            "the same reading over HTTPS is a duplicate too: one device state, two transports",
+            (status, body.get("accepted"), body.get("duplicate")),
+            (200, 0, 1),
+        )
+        c = ctx.state(dev)["summary"]["counters"]
+        ctx.check.eq("counters: 3 accepted, 2 duplicate", (c["accepted"], c["duplicate"]), (3, 2))
+
+        queued = ctx.api.command(dev.device_id, "set_interval", {"seconds": 30})["command"]
+        reply = publish(client, envelope([dev.reading(3)]))
+        ctx.check.eq(
+            "queued command delivered on the reply topic",
+            reply.get("cmds"),
+            [{"id": queued["id"], "name": "set_interval", "args": {"seconds": 30}}],
+        )
+        reply = publish(client, envelope([dev.reading(4)]))
+        ctx.check.ok("not re-sent immediately", "cmds" not in reply and reply.get("accepted") == 1)
+        publish(client, envelope([dev.reading(5)], acks=[queued["id"]]))
+        stored = ctx.state(dev)["commands"][0]
+        ctx.check.ok("ack in the next publish recorded on the backend", stored["acked_ms"] is not None)
+
+        before = client.pingresps
+        try:
+            client.ping()
+            problem = ""
+        except mqttws.MqttWsError as e:
+            problem = str(e)
+        ctx.check.eq("PINGREQ answered with one PINGRESP", (client.pingresps - before, problem), (1, ""))
+
+        # A device speaks for itself only.
+        forged = protocol.encode_envelope(other.device_id, [dev.reading(0)], sent_ts=now_ms())
+        client.send_publish(mqttws.telemetry_topic(other.device_id), forged)
+        code, reason = client.wait_closed()
+        ctx.check.eq(
+            "publishing to another device's topic closes the connection (4003)",
+            code,
+            mqttws.CLOSE_NOT_AUTHORIZED,
+        )
+        ctx.check.ok("the close frame says why", "another device" in reason, repr(reason))
+        ctx.check.ok("nothing was stored for the other device", ctx.state(other)["exists"] is False)
+    finally:
+        client.close()
+
+    # State belongs to the device, not the connection: a new one carries on. MqttUplink keeps
+    # the connection across reconnects and applies the device-side delivery rule.
+    def counts(reply_or_messages: Any) -> tuple[Any, Any]:
+        reply = reply_or_messages[0].json() if reply_or_messages else {}
+        return reply.get("accepted"), reply.get("duplicate")
+
+    link = mqttws.MqttUplink(url, dev.device_id, dev.secret, dev.kid)
+    try:
+        batch = envelope([dev.reading(5), dev.reading(6)])
+        ctx.check.eq(
+            "after reconnecting, the backend still knows what it has", counts(link.publish(batch)), (1, 1)
+        )
+
+        # The link dies with no DISCONNECT and no close frame. The PUBACK for that batch can no
+        # longer be relied on, so the next connection publishes it again before anything new.
+        before = ctx.state(dev)
+        link.abort()
+        ctx.check.ok("after a dropped connection, the acknowledged batch is published again", link.connect())
+        ctx.check.eq("the repeat is acknowledged and counted as duplicates", counts(link.recovered), (0, 2))
+        after = ctx.state(dev)
+        c0, c1 = before["summary"]["counters"], after["summary"]["counters"]
+        ctx.check.eq(
+            "the repeat changed nothing but the duplicate count",
+            (c1["accepted"], c1["duplicate"] - c0["duplicate"], after["summary"]["max_seq"]),
+            (c0["accepted"], 2, before["summary"]["max_seq"]),
+        )
+        ctx.check.eq(
+            "stored readings are unchanged",
+            [(e["seq"], e["temp_c"]) for e in after["window"]],
+            [(e["seq"], e["temp_c"]) for e in before["window"]],
+        )
+        ctx.check.eq(
+            "a new reading after the repeat is accepted",
+            counts(link.publish(envelope([dev.reading(7)]))),
+            (1, 0),
+        )
+
+        # One connection per device, and the newest wins as soon as it is accepted. The older
+        # one is told so (4004), and an uplink that is told so stops rather than taking the
+        # connection back.
+        rival = mqttws.MqttWsClient(url)
+        try:
+            rival.open(mqttws.handshake_headers(dev.secret, dev.device_id, dev.kid))
+            stopped: tuple[int, str] | None = None
+            try:
+                link.publish(envelope([dev.reading(8)]))
+            except mqttws.UplinkStopped as e:
+                stopped = (e.code, e.reason)
+            ctx.check.eq(
+                "a newer connection for the device closes the older one (4004)",
+                stopped and stopped[0],
+                mqttws.CLOSE_TAKEN_OVER,
+            )
+            try:
+                link.publish(envelope([dev.reading(8)]))
+                retried = "published"
+            except mqttws.UplinkStopped:
+                retried = "stopped"
+            ctx.check.eq(
+                "the older uplink stops instead of reconnecting",
+                (retried, link.connections),
+                ("stopped", 2),
+            )
+        finally:
+            rival.close()
+        link.resume()
+        ctx.check.eq(
+            "resumed, it publishes the reading that was refused",
+            counts(link.publish(envelope([dev.reading(8)]))),
+            (1, 0),
+        )
+        closed = link.close()
+        ctx.check.eq("DISCONNECT ends the connection with a normal close", closed and closed[0], 1000)
+        ctx.check.eq("two repeats, three connections", (link.republished, link.connections), (2, 3))
+    finally:
+        link.abort()
+
+
 def s_disabled(ctx: Context) -> None:
     """An operator disables a device in the registry: 403 after the cache TTL, no deploy."""
     dev = ctx.device("disabled")
@@ -574,6 +777,7 @@ SCENARIOS: dict[str, Callable[[Context], None]] = {
     "overtemp": s_overtemp,
     "powerloss": s_powerloss,
     "commands": s_commands,
+    "mqtt": s_mqtt,
 }
 # Each waits on a cache TTL or an alarm, so they are opt-in: `sim all --slow`.
 SLOW_SCENARIOS: dict[str, Callable[[Context], None]] = {

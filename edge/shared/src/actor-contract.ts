@@ -71,12 +71,32 @@ export interface DeviceActorApi {
   noteRejected(reason: string, recvMs: number): Promise<void>;
   snapshot(nowMs?: number): Promise<DeviceSnapshot>;
   enqueueCommand(name: string, args: CommandArgs, nowMs?: number): Promise<CommandRecord>;
-  wipe(): Promise<void>;
+  /**
+   * Decommission. `retiredKeyGen` is the key generation of the registry entry
+   * being deleted, when there was one: the actor remembers it, so that a
+   * connection authenticated with that generation or an older one (from a
+   * cache that has not noticed the delete yet) is refused afterwards.
+   */
+  wipe(retiredKeyGen?: number): Promise<void>;
 }
 
 /** The shape of env.<BINDING> for the Device actor in either function. */
 export interface DeviceNamespaceLike {
   idFromName(name: string): DeviceActorApi;
+}
+
+/**
+ * The same binding as telemetry-ingest uses it for the MQTT path: a stub also
+ * has `fetch`, and a WebSocket upgrade passed to it is handed to the actor's
+ * `webSocket()` handler.
+ *
+ * What `fetch` resolves to for an upgrade is NOT a Response, whatever the
+ * platform's type says: it is an opaque handoff object that the platform
+ * recognises by identity when the function returns it. Return it untouched.
+ * Do not read it, wrap it, clone it or log it.
+ */
+export interface DeviceSocketNamespaceLike {
+  idFromName(name: string): DeviceActorApi & { fetch(req: Request): Promise<Response> };
 }
 
 export const COMMAND_NAME_RE = /^[a-z][a-z0-9_]{0,31}$/;

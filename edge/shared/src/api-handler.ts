@@ -428,7 +428,7 @@ export async function handleApi(req: Request, deps: ApiDeps): Promise<Response> 
     // way can be repeated, and state written by a device that was still being
     // served from ingest's 30-second cache can be cleared afterwards.
     if (record) await deps.registry.retireDevice(record);
-    await stub.wipe();
+    await (record ? stub.wipe(record.key_gen) : stub.wipe());
     deps.log("info", "device_deleted", { device_id: deviceId, was_registered: record !== null });
     return json(200, {
       ok: true,

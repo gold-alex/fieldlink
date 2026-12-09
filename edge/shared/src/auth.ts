@@ -55,6 +55,29 @@ export function sign(deviceSecretHex: string, deviceId: string, kid: string, bod
     .digest();
 }
 
+/**
+ * The key a device signs its MQTT handshake line with (mqtt-upgrade.ts):
+ *
+ *   connect_key = HMAC_SHA256(device_secret, "fieldlink-mqtt-connect-v1")
+ *
+ * A different key for a different purpose. A body signature is made with the
+ * device secret itself, over a message that begins "TLM1\n", so no body a
+ * device ever signs yields this key or a signature made with it, and a
+ * handshake signature never verifies as a body signature. Without this, the
+ * signed line of a captured handshake would also be a valid credential for
+ * POST /v1/telemetry, with no expiry.
+ */
+export const MQTT_CONNECT_KEY_LABEL = "fieldlink-mqtt-connect-v1";
+
+export function deriveConnectKey(deviceSecretHex: string): string {
+  return createHmac("sha256", Buffer.from(deviceSecretHex, "hex")).update(MQTT_CONNECT_KEY_LABEL).digest("hex");
+}
+
+/** The Authorization value for the MQTT handshake: `line` is the X-FieldLink-Connect value. */
+export function connectAuthHeader(deviceSecretHex: string, deviceId: string, kid: string, line: string): string {
+  return authHeader(deriveConnectKey(deviceSecretHex), deviceId, kid, line);
+}
+
 export function authHeader(
   deviceSecretHex: string,
   deviceId: string,

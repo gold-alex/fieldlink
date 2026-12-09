@@ -1,0 +1,23 @@
+{
+  "about": "MQTT-over-WebSocket handshake credential. connect_key = HMAC_SHA256(hex-decoded device_secret, label); authorization is the TLM1 signature of connect_line made with connect_key. not_authorization is the same line signed with the device secret itself (the HTTPS body key): the handshake must refuse it. device_secret values are the ones in auth.json.",
+  "label": "fieldlink-mqtt-connect-v1",
+  "device_id": "vec-device-1",
+  "kid": "k1",
+  "connect_line": "mqtt-connect 1765152000",
+  "cases": [
+    {
+      "key_gen": 1,
+      "device_secret": "c26e52f2e0ac58d68c822b93fc999f4f6adacd48ec7ee63be2a5f8c8a60bac54",
+      "connect_key": "a38b88cc9f66fdbc83e2373faf03172c0146fa3fba683e2267b1977f7fa08a20",
+      "authorization": "TLM1 vec-device-1:k1:P1mZoZbBTSdri0OJKZc6oxXiCard6CV6y-Lszo8WsaQ",
+      "not_authorization": "TLM1 vec-device-1:k1:PYIlfeFuzDcC72KRvvcVdxIAXW4IkfAbS-VcqSU9J2U"
+    },
+    {
+      "key_gen": 2,
+      "device_secret": "0869065aefb981d8edc9fc7624d29ad468a558ab7c7690b17e879959cb24abd8",
+      "connect_key": "84193855638bb5b5a89d85f0da087e7fb498a7bdc9b46ccee8c0c613bf17bc35",
+      "authorization": "TLM1 vec-device-1:k1:M0Tp9J3xkdGRrZTq_677FxtybIq3qzkogTbAEQCiui4",
+      "not_authorization": "TLM1 vec-device-1:k1:yca3aei0Ss6kYeN6QfYIqeqdPFK7U2ZDDbv3rNbcgDU"
+    }
+  ]
+}

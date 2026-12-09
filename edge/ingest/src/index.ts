@@ -6,21 +6,24 @@
  * function reaches the very same actor instances through a reference binding.
  *
  *   POST /v1/telemetry   signed telemetry envelope (see schema/telemetry.v1.schema.json)
+ *   GET  /v1/mqtt        WebSocket upgrade: the same envelopes as MQTT 3.1.1 publishes.
+ *                        Authenticated here, then handed to the device's actor.
  *   GET  /               what this endpoint is, for a human who opens the URL
  *   GET  /health[/...]   liveness/readiness probes, answered before any other work
  */
 export { Device } from "./device-actor";
 
 import { type KvNamespace, env as ambientEnv } from "@telnyx/edge-runtime";
-import { type DeviceNamespaceLike } from "../../shared/src/actor-contract";
+import { type DeviceSocketNamespaceLike } from "../../shared/src/actor-contract";
 import { handleIngest } from "../../shared/src/ingest-handler";
 import { makeLogger } from "../../shared/src/log";
+import { handleMqttUpgrade } from "../../shared/src/mqtt-upgrade";
 import { SCHEMA_VERSION } from "../../shared/src/protocol";
 import { Registry } from "../../shared/src/registry";
 
 interface Env {
   /** [[actors]] binding = "DEVICES", type = "Device" */
-  DEVICES: DeviceNamespaceLike;
+  DEVICES: DeviceSocketNamespaceLike;
   /** [storage.kv.FLEET_KV] */
   FLEET_KV: KvNamespace;
 }
@@ -62,7 +65,7 @@ export default {
         FLEET_KV: (handlerEnv?.FLEET_KV ?? ambient.FLEET_KV) as Env["FLEET_KV"],
       };
 
-      if (url.pathname === "/v1/telemetry") {
+      if (url.pathname === "/v1/telemetry" || url.pathname === "/v1/mqtt") {
         if (!env.DEVICES || !env.FLEET_KV) {
           // A manifest without the bindings would otherwise fail as a TypeError
           // deep in the handler. Say what is wrong, and let devices keep their data.
@@ -73,6 +76,17 @@ export default {
           });
         }
         registry ??= new Registry(env.FLEET_KV);
+        if (url.pathname === "/v1/mqtt") {
+          // For an accepted upgrade this resolves to the platform's handoff
+          // object, not a Response. It is returned exactly as received.
+          return await handleMqttUpgrade(req, {
+            devices: env.DEVICES,
+            registry,
+            masterKey,
+            now: Date.now,
+            log,
+          });
+        }
         return await handleIngest(req, {
           devices: env.DEVICES,
           registry,
@@ -87,6 +101,7 @@ export default {
           service: "telemetry-ingest",
           schema_version: SCHEMA_VERSION,
           ingest: "POST /v1/telemetry",
+          mqtt: "GET /v1/mqtt (WebSocket, subprotocol 'mqtt', MQTT 3.1.1)",
           auth: "Authorization: TLM1 <device_id>:<kid>:<base64url HMAC-SHA256 of the body>",
           docs: "See the repository README: 'Telemetry schema' and 'Auth scheme'.",
         });

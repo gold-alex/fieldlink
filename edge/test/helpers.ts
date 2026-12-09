@@ -4,6 +4,7 @@ import { type ApiDeps, handleApi, resetCanaryCache } from "../shared/src/api-han
 import { authHeader, deriveDeviceSecret } from "../shared/src/auth";
 import { type IngestDeps, handleIngest } from "../shared/src/ingest-handler";
 import { type LogFields, type LogLevel } from "../shared/src/log";
+import { type MqttUpgradeDeps } from "../shared/src/mqtt-upgrade";
 import { type Reading } from "../shared/src/protocol";
 import { Registry } from "../shared/src/registry";
 
@@ -17,8 +18,19 @@ export interface LogLine extends LogFields {
   evt: string;
 }
 
+export interface StackOptions {
+  /**
+   * Give the actor the KV binding as `this.env.FLEET_KV`. Off by default: the
+   * platform documents `this.env` but not that a KV binding resolves there,
+   * so the MQTT tests run both ways.
+   */
+  actorKv?: boolean;
+  /** A Device subclass, for tests that need the actor to misbehave. */
+  actorClass?: typeof Device;
+}
+
 /** Both functions wired to one set of fakes, with a controllable clock. */
-export function makeStack() {
+export function makeStack(options: StackOptions = {}) {
   let now = T0;
   const clock = {
     now: () => now,
@@ -33,8 +45,12 @@ export function makeStack() {
   const log = (level: LogLevel, evt: string, fields: LogFields = {}) => {
     logs.push({ level, evt, ...fields });
   };
-  const actors = new FakeActorRuntime(Device, clock.now);
   const kv = new FakeKv(clock.now);
+  const actors = new FakeActorRuntime(
+    options.actorClass ?? Device,
+    clock.now,
+    options.actorKv ? { FLEET_KV: kv } : {},
+  );
   const sims = new FakeSimApi();
   /** Master keys by key id. Tests add or remove entries to model a rotation or a missing secret. */
   const masters: Record<string, string> = { k1: MASTER };
@@ -43,6 +59,14 @@ export function makeStack() {
   const ingestDeps: IngestDeps = {
     devices: actors.namespace(),
     registry: new Registry(kv, clock.now),
+    masterKey,
+    now: clock.now,
+    log,
+  };
+  /** The MQTT front door shares the ingest function's registry (and so its cache), as deployed. */
+  const mqttDeps: MqttUpgradeDeps = {
+    devices: actors.namespace(),
+    registry: ingestDeps.registry,
     masterKey,
     now: clock.now,
     log,
@@ -119,7 +143,7 @@ export function makeStack() {
       JSON.stringify({ v: 1, device_id: deviceId, sent_ts: clock.now(), readings, ...extra }),
     );
 
-  return { clock, logs, actors, kv, sims, masters, ingestDeps, apiDeps, api, provision, post, send };
+  return { clock, logs, actors, kv, sims, masters, ingestDeps, mqttDeps, apiDeps, api, provision, post, send };
 }
 
 export function reading(seq: number, ts: number, over: Partial<Reading> = {}): Reading {

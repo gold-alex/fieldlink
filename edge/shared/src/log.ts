@@ -12,7 +12,11 @@ export type LogLevel = "info" | "warn" | "error";
 export type LogFields = Record<string, unknown>;
 export type Logger = (level: LogLevel, evt: string, fields?: LogFields) => void;
 
-export function makeLogger(component: string, sink: (line: string) => void = console.log): Logger {
+export function makeLogger(
+  component: string,
+  // Looked up at call time, so a test that replaces console.log sees the lines.
+  sink: (line: string) => void = (line) => console.log(line),
+): Logger {
   return (level, evt, fields = {}) => {
     sink(JSON.stringify({ ts: new Date().toISOString(), level, component, evt, ...fields }));
   };

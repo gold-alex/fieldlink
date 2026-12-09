@@ -189,6 +189,23 @@ describe("POST /v1/telemetry", () => {
       expect((await s.ingestDeps.devices.idFromName("d2").snapshot(T0)).exists).toBe(false);
     });
 
+    it("holds the envelope to the id the request was signed as, whatever the registry entry calls itself", async () => {
+      // A registry entry stored under one id and naming another (hand-edited,
+      // or copied). The device signs as the id it was looked up by, and that
+      // is the id its envelope must carry.
+      const s = makeStack();
+      await s.provision("d1");
+      const entry = JSON.parse((await s.kv.get("device/d1")) as string) as Json;
+      await s.kv.put("device/alias", JSON.stringify({ ...entry, device_id: "d1" }));
+      const secret = secretFor("d1", 1);
+      const asAlias = JSON.stringify({ v: 1, device_id: "alias", readings: [reading(0, T0)] });
+      expect((await s.post("alias", secret, asAlias)).status).toBe(200);
+      const asEntry = JSON.stringify({ v: 1, device_id: "d1", readings: [reading(1, T0)] });
+      const res = await s.post("alias", secret, asEntry);
+      expect(res.status).toBe(400);
+      expect(((await res.json()) as Json).error).toBe("device_id_mismatch");
+    });
+
     it("refuses oversized bodies before doing any other work", async () => {
       const s = makeStack();
       const secret = await s.provision("d1");
