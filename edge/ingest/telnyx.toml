@@ -1,6 +1,7 @@
 # telemetry-ingest — owner of the Device actor type.
 #
-# `scripts/bootstrap-telnyx.sh` fills in the two REPLACE_ME values. To do it by hand:
+# The two ids below are the author's deployment. `scripts/bootstrap-telnyx.sh` keeps an id
+# only if the account you are logged in to owns it, and otherwise writes yours. By hand:
 #   func_id        telnyx-edge new-func --actor --name=telemetry-ingest   (copy func_id from the scaffold)
 #   FLEET_KV id    telnyx-edge storage kv create --name fieldlink
 

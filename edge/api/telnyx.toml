@@ -1,6 +1,7 @@
 # fleet-api — query / admin / observability. Reference binding to the shared Device actor.
 #
-# `scripts/bootstrap-telnyx.sh` fills in the REPLACE_ME values. By hand:
+# The ids and the URL below are the author's deployment. `scripts/bootstrap-telnyx.sh` keeps
+# an id only if the account you are logged in to owns it, and otherwise writes yours. By hand:
 #   func_id        telnyx-edge new-func --actor --name=fleet-api   (copy func_id from the scaffold)
 #   FLEET_KV id    the same namespace id as edge/ingest/telnyx.toml
 #   INGEST_URL     printed by `telnyx-edge ship` in edge/ingest

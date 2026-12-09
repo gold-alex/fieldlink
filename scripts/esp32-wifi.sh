@@ -55,7 +55,7 @@ try:
     ssid.encode("ascii")
 except UnicodeEncodeError:
     notes.append(
-        "the network name has non-ASCII characters (a curly apostrophe in \"Alex's iPhone\" is the usual one); "
+        "the network name has non-ASCII characters (a curly apostrophe in a name like \"Sam's iPhone\" is the usual one); "
         "many ESP32 Wi-Fi stacks cannot join such a name. Rename the phone to plain ASCII if the join fails."
     )
 if not 8 <= len(password) <= 63:

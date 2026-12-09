@@ -7,17 +7,18 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 ## Before the call
 
 - [ ] Backend deployed; `curl -s $INGEST_URL/health` answers `ok`.
-- [ ] iPhone: Telnyx eSIM is the data line, Allow Cellular Data Switching off, Wi-Fi off, Personal Hotspot on, "Maximize Compatibility" on, renamed to plain ASCII, charged. (With switching on, step 5 fails silently: the phone moves to your other line and readings keep arriving.)
-- [ ] ESP32: powered from a USB battery pack (not the laptop), BME280 wired VIN→3V3, GND→GND, SCK→GPIO 22, SDI→GPIO 21, firmware flashed with `expected_gateway` set to `172.20.10.1`.
-- [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The board's USB cable to the laptop is for the serial log only, and the board should be powered so that pulling that cable does not stop it.
+- [ ] iPhone: Telnyx eSIM is the data line, Allow Cellular Data Switching off, not joined to any Wi-Fi network (leave the Wi-Fi radio itself on: the hotspot needs it to serve the ESP32), Personal Hotspot on, "Maximize Compatibility" on, renamed to plain ASCII, charged. (With switching on, step 5 fails silently: the phone moves to your other line and readings keep arriving.)
+- [ ] ESP32: plugged into the laptop's USB port, which powers it and carries the serial log (this dev board has one USB port for both), BME280 wired VIN→3V3, GND→GND, SCK→GPIO 22, SDI→GPIO 21, firmware flashed with `expected_gateway` set to `172.20.10.1`.
+- [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The laptop is not in the telemetry path: the USB cable gives the board power and gives you its log, nothing else. (On a battery pack the board runs the same, but then there is no T1: show the dashboard and T2 instead.)
 - [ ] Three terminals and one browser tab:
   - T1: `device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl`
   - T2: `telnyx-edge logs telemetry-ingest --tail`
   - T3: free, for commands
   - Browser: the dashboard (`$FLEET_API_URL/`, admin token pasted)
-- [ ] `./fieldlink config expected_interval_s=5` so the watchdog deadline is 20 s (3 missed reports + 5 s grace) and nobody waits on stage.
-- [ ] Make the demo faster first: `./fieldlink command esp32-01 set_interval seconds=5` (a downlink command; the board logs `command` and acknowledges it on its next report).
-- [ ] Fallback if the venue has no signal: `cd edge && npm run dev`, point the board at the local ingest URL, and say that it is the local backend.
+- [ ] Make the demo faster, in this order. First `./fieldlink command esp32-01 set_interval seconds=5` (a downlink command) and wait for the board's `command` line in T1 saying `interval is now 5s`.
+- [ ] Only then `./fieldlink config expected_interval_s=5`, so the watchdog deadline is 20 s (3 missed reports + 5 s grace) and nobody waits on stage. Done the other way round, a board still reporting every 10 s is marked offline between reports.
+- [ ] Do not run `./fieldlink sim watchdog` or `./fieldlink sim all --slow` against the live backend on the day: that scenario lowers the fleet-wide heartbeat setting for about a minute and marks the real board offline.
+- [ ] Fallback if the venue has no signal: the board cannot be moved to a local backend on the spot (another key, plain HTTP, a redeploy). Fall back to a simulated device and say so: `./fieldlink sim stream --overtemp-at 20 --powerloss-at 50` from the laptop against the live backend, or against `cd edge && npm run dev` if there is no network at all.
 
 ## 1. A real reading, over cellular (1 min)
 
@@ -62,10 +63,12 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 (Airplane Mode, not just the hotspot switch: with only the hotspot off the phone keeps its own data session, so the SIM still looks connected and the honest diagnosis is "device silent".)
 
 **Expect:**
-- T1: `send_failed` with a growing `retry_in_s`, or `path_blocked` if the gateway check fails first. Either way the board keeps sampling and queues readings to flash (`outbox.txt`); `pending` counts up.
+- T1: `wifi_reconnect`, then `wifi_join_failed` repeating while the hotspot is gone. There is no `send_failed`: Airplane Mode takes the hotspot down with it, the board knows it has no network and does not try. It keeps sampling and queues readings to flash (`outbox.txt`). (`path_blocked` is a different case: the board joined a network whose gateway is not the phone's.)
 - Dashboard, after about 20 s: `Device silent`. Recent events: `device offline after 20 s of silence`. Nothing called in to cause that; the actor's alarm fired.
 - T3, while it is down: `./fieldlink diagnose esp32-01` → `NO_DATA_SESSION (layer: network)` once the Wireless API shows the SIM detached. Until it does, the verdict is `DEVICE_SILENT`; say which one you got and why.
-- Back on the network: T1 shows one or more `sent` lines with `n` up to 20 (the firmware batches at most 20 readings per request); the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch. `./fieldlink state esp32-01` shows `gaps open 0`.
+- Back on the network: T1 shows `wifi_joined`, then one or more `sent` lines with `n` up to 20 (the firmware batches at most 20 readings per request); the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch. `./fieldlink state esp32-01` shows `gaps open 0`.
+
+> Rehearse this step on the real phone. Whether the board finds the hotspot again by itself after Airplane Mode has not been tried; if it does not rejoin within a minute, open Settings → Personal Hotspot on the phone and leave that screen open.
 
 **Say:** sampling and sending are decoupled: the sampler runs on its own timer, so a send that hangs in the dead zone does not cost a single reading. The outbox is in flash (`outbox.txt` and NVS for `seq`/`epoch`), the backlog goes out oldest first in batches of at most 20, and the readings keep the time they were taken.
 
@@ -116,7 +119,7 @@ The new interval is stored in the board's flash config, so it survives a restart
 
 **Do (T3):** `./fieldlink rotate esp32-01`
 
-**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. Put the new `DEVICE_SECRET` in `device/esp32/config.json`, restart the board (power-cycle or soft reset), and the backlog flushes.
+**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. To finish: put the new secret in `device/esp32/config.json` as `device_secret`, close the REPL in T1 (it holds the serial port), run `scripts/esp32-deploy.sh` (it copies the config to the board and restarts it), and reopen T1. The backlog flushes with the new key.
 
 ## Questions to be ready for
 

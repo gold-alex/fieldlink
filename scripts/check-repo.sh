@@ -42,6 +42,12 @@ if ! out="$(scripts/test-bootstrap-guard.sh 2>&1)"; then
   echo "$out"
   bad "scripts/test-bootstrap-guard.sh failed"
 fi
+#    And the script sets up an account that is not the author's (the manifests are
+#    committed holding the author's ids), against a stand-in CLI.
+if ! out="$(scripts/test-bootstrap-account.sh 2>&1)"; then
+  echo "$out"
+  bad "scripts/test-bootstrap-account.sh failed"
+fi
 
 # 6. Not a failure, but nothing should be published with these still in place.
 todo="$(grep -c 'TODO(author)' README.md BENCHMARK.md docs/*.md | grep -v ':0$' || true)"

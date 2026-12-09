@@ -20,7 +20,7 @@ There are two device implementations that speak the same protocol. The **ESP32 f
 
 ## Status
 
-> **TODO(author):** replace this block once the backend is deployed and the cellular runs are done.
+> The backend is deployed and the URLs below are live. **TODO(author):** add the cellular run and the benchmark here once they are done.
 
 | | |
 |---|---|
@@ -126,7 +126,7 @@ telnyx-edge auth login
 scripts/bootstrap-telnyx.sh
 ```
 
-The script is idempotent and prints each step: it creates the KV namespace, two secrets (`DEVICE_MASTER_KEY_K1`, `FLEET_ADMIN_TOKEN`), registers both functions, creates the Telnyx API binding, writes the resulting ids into the two `telnyx.toml` files, runs `telnyx-edge ship` for each function and writes the URLs and the admin token to `.env`.
+The script is idempotent and prints each step: it creates the KV namespace, two secrets (`DEVICE_MASTER_KEY_K1`, `FLEET_ADMIN_TOKEN`), registers both functions, creates the Telnyx API binding, writes the resulting ids into the two `telnyx.toml` files, runs `telnyx-edge ship` for each function and writes the URLs and the admin token to `.env`. Both manifests are committed holding the ids of the deployment in "Status" above: the script keeps an id only if the account you are logged in to owns it and otherwise creates yours and writes it in (`scripts/test-bootstrap-account.sh` runs exactly that case against a stand-in CLI).
 
 > **TODO(author):** paste the real output of a clean run here. The script was written from the CLI's `--help` and the Edge Compute docs; the steps it automates are listed at the top of the file if any of them needs doing by hand.
 
@@ -136,7 +136,20 @@ curl -s "$INGEST_URL/health"      # -> ok
 
 ### 3. Register the device and send (about 5 minutes)
 
-Wire the BME280 to the board (VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21) and flash MicroPython v1.29.0 (`ESP32_GENERIC`) if the board does not run it yet. Then:
+Wire the BME280 to the board (VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21). The board tools go in the device environment (they are for the laptop that flashes the board; the agent itself still needs nothing):
+
+```bash
+cd device && python3 -m venv .venv && .venv/bin/pip install mpremote==1.29.0 mpy-cross==1.29.0.post2 esptool==5.7.0 && cd ..
+```
+
+If the board does not run MicroPython v1.29.0 yet, download the `ESP32_GENERIC` v1.29.0 `.bin` from <https://micropython.org/download/ESP32_GENERIC/> and flash it as that page describes (this erases the board):
+
+```bash
+device/.venv/bin/esptool --port /dev/cu.usbserial-0001 erase-flash
+device/.venv/bin/esptool --port /dev/cu.usbserial-0001 --baud 460800 write-flash 0x1000 ESP32_GENERIC-<date>-v1.29.0.bin
+```
+
+Then:
 
 ```bash
 ./fieldlink provision esp32-01 --sim <sim_card_id>     # registers the device, maps it to its SIM, prints its secret once
@@ -419,7 +432,7 @@ esp32-01: HEALTHY  (layer: none, confidence: high)
 
 The demo device is an Inland ESP32 dev board (ESP32-D0WD-V3, MicroPython v1.29.0, `ESP32_GENERIC` build) with a BME280 on I2C, running the firmware in `device/esp32/`. It sends the same telemetry.v1 envelopes with the same TLM1 signatures as the CPython agent: same outbox discipline (seq monotonic across reboots in NVS, readings queued in `outbox.txt` while offline, oldest first, removed only when the reply accounts for them), same backoff, readings kept on 401/403, `stale_epoch` handled by moving past the epoch the backend names, and downlink commands applied once and acked. Everything that is pure logic — signing, envelope, reply handling, config, the HTTP/1.1 parser, the sampling/sending schedule — lives in `flcore.py` and `flapp.py`, which run under CPython too, so `pytest` covers them in CI without hardware (`device/tests/test_flcore.py`, `test_flapp.py`, and the power-cut fault-injection suite `test_storage_faults.py` against the real `storage.py`). `flmain.py` is board wiring only and `main.py` a stub that starts it; `bme280.py` ports the Bosch datasheet integer compensation and is tested against the datasheet's worked example.
 
-**Wiring (BME280 module, I2C at 3.3 V only):** VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21. The module answers at address `0x77` (chip id at register `0xD0` must read `0x60`; `0x58` means the part is actually a BMP280 and has no humidity — the firmware refuses it either way). The ESP32 radio is 2.4 GHz only; for an iPhone hotspot turn on "Maximize Compatibility" and rename the phone to plain ASCII.
+**Wiring (BME280 module, I2C at 3.3 V only):** VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21. The module answers at address `0x77`, which is the constant `BME280_ADDRESS` at the top of `device/esp32/flmain.py`; many BME280 breakouts are strapped to `0x76` and need that one line changed (chip id at register `0xD0` must read `0x60`; `0x58` means the part is actually a BMP280 and has no humidity — the firmware refuses it either way). The ESP32 radio is 2.4 GHz only; for an iPhone hotspot turn on "Maximize Compatibility" and rename the phone to plain ASCII.
 
 **Configuration.** `cp device/esp32/config.example.json device/esp32/config.json` (git-ignored, never committed) and fill in:
 
@@ -459,7 +472,7 @@ The self-test checks the auth vectors from `schema/vectors/auth.json`, 64-bit cl
 | A TLS session open, one reading being sent | 23 kB free, largest block 17-18 kB | 54.7 of 75.9 kB live |
 | A TLS session open, a 20-reading batch (2,113 bytes) being sent | 23 kB free | 57.9 of 75.9 kB live |
 
-Two earlier settings of that one number are how this was found. With 30 kB given to Python, 12.6 kB of system heap was free with a session open and about 1 handshake in 100 failed (6 of 559 trusting the root, 2 of 226 trusting the intermediate): mbedTLS ran out of memory inside an RSA signature check (`MBEDTLS_ERR_MPI_ALLOC_FAILED`; the heap's low-water mark read 20 bytes) and usually reported it as "The certificate is not correctly signed by the trusted CA". With 12 kB, single readings were fine but the first 20-reading batch made the Python heap grow a second time, by 26.9 kB, in the middle of a request: 4.3 kB of system heap was left (largest block 1.9 kB), the write could not proceed, and the request held the uplink for 201 s before failing with `ETIMEDOUT`. Sampling carried on throughout and no reading was lost, but nothing was delivered until the board was reflashed.
+Two earlier settings of that one number are how this was found. With 30 kB given to Python, 12.6 kB of system heap was free with a session open and about 1 handshake in 100 failed (6 of 559 trusting the root, 2 of 226 trusting the intermediate, none in 77 across two short runs between them): mbedTLS ran out of memory inside an RSA signature check (`MBEDTLS_ERR_MPI_ALLOC_FAILED`; the heap's low-water mark read 20 bytes) and usually reported it as "The certificate is not correctly signed by the trusted CA". With 12 kB, single readings were fine but the first 20-reading batch made the Python heap grow a second time, by 26.9 kB, in the middle of a request: 4.3 kB of system heap was left (largest block 1.9 kB), the write could not proceed, and the request held the uplink for 201 s before failing with `ETIMEDOUT`. Sampling carried on throughout and no reading was lost, but nothing was delivered until the board was reflashed.
 
 With 20 kB: 702 handshakes in 58 minutes at a 5 s interval, none failed and the board did not restart (2026-12-09, lab Wi-Fi), against 8 failures in 862 handshakes with 30 kB. Backlogs of 63 and 88 readings, forced by disabling the device in the registry for a few minutes, drained in order in 20-reading batches at about 1 s a request.
 
@@ -510,7 +523,7 @@ device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor d
 device/esp32/      ESP32+BME280 MicroPython firmware: flcore/flapp (portable logic), storage, bme280, flmain (board wiring), selftest
 device/tests/      pytest suites for the agent and the firmware (firmware covered under CPython, no hardware)
 bench/             plan.json and results/ (raw per-request data, committed)
-scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), esp32-deploy.sh, esp32-ca.py, esp32-wifi.sh, e2e-local.sh, check-repo.sh
+scripts/           bootstrap-telnyx.sh (+ its placeholder guard and tests: check-placeholders.sh, test-bootstrap-guard.sh, test-bootstrap-account.sh), esp32-deploy.sh, esp32-ca.py, esp32-wifi.sh, e2e-local.sh, check-repo.sh
 docs/              DEMO.md, ARCHITECTURE.md, FIELD-NOTES.md
 ```
 

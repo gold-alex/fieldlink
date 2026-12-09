@@ -93,7 +93,7 @@ while IFS= read -r CA; do
     echo "deploy: copied $CA"
   else
     echo "deploy: WARNING: no local CA file at device/esp32/$CA - if ingest_url is https and the board does" >&2
-    echo "deploy: WARNING: not already have it, the agent stops at boot (scripts/esp32-ca.sh fetches both files)" >&2
+    echo "deploy: WARNING: not already have it, the agent stops at boot (scripts/esp32-ca.py fetches both files)" >&2
   fi
 done < <(python3 -c 'import json,sys,os
 c = json.load(open(sys.argv[1]))

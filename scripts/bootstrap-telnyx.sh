@@ -13,6 +13,8 @@
 #   4. registers the two functions (telemetry-ingest, fleet-api) to get their func_ids
 #   5. creates the organisation's Telnyx API binding (for SIM status / actions)
 #   6. writes those ids into edge/ingest/telnyx.toml and edge/api/telnyx.toml
+#      (both are committed holding the author's ids; an id is kept only if the
+#      account you are logged in to owns it, otherwise yours replaces it)
 #   7. ships telemetry-ingest (owner of the Device actor), then fleet-api
 #   8. writes INGEST_URL, FLEET_API_URL and FLEET_ADMIN_TOKEN to .env (git-ignored)
 #
@@ -32,6 +34,7 @@ API_TOML="$ROOT/edge/api/telnyx.toml"
 ENV_FILE="$ROOT/.env"
 UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 SHIP_ONLY=0
+URL_PENDING=0
 [[ "${1:-}" == "--ship" ]] && SHIP_ONLY=1
 
 say()  { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
@@ -42,10 +45,13 @@ toml_value() { # toml_value <file> <key>  -> the quoted value of the first `key 
   # First match only, without `| head` (a closed pipe would trip pipefail).
   sed -nE "/^[[:space:]]*$2[[:space:]]*=[[:space:]]*\"([^\"]*)\".*/{s//\1/p;q;}" "$1"
 }
-toml_set() { # toml_set <file> <placeholder> <value>
+toml_set() { # toml_set <file> <key> <value>  -> set the quoted value of the `key = "..."` line
+  # By key, not by placeholder text: the committed manifests hold real ids, so on
+  # a second account there is no placeholder left to substitute.
   local tmp; tmp="$(mktemp)"
-  sed "s|$2|$3|g" "$1" > "$tmp" && cat "$tmp" > "$1" && rm -f "$tmp"
+  sed -E "s|^([[:space:]]*$2[[:space:]]*=[[:space:]]*)\"[^\"]*\"|\\1\"$3\"|" "$1" > "$tmp" && cat "$tmp" > "$1" && rm -f "$tmp"
 }
+more_pages() { grep -qE 'Page 1 of ([2-9]|[1-9][0-9])' <<<"$1"; }
 env_set() { # env_set KEY value  -> create or replace KEY in .env
   touch "$ENV_FILE"; chmod 600 "$ENV_FILE"
   local tmp; tmp="$(mktemp)"
@@ -75,11 +81,22 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
   say "KV namespace"
   KV_ID="${KV_NAMESPACE_ID:-}"
   current="$(toml_value "$INGEST_TOML" id)"
-  [[ -z "$KV_ID" && "$current" != REPLACE_ME* ]] && KV_ID="$current"
+  # A listing that fails must stop the script: read as "this account owns
+  # nothing", it would create a second namespace beside the one in use.
+  kv_rows="$(telnyx-edge storage kv list 2>&1)" || die "could not list KV namespaces: $kv_rows"
+  if [[ -z "$KV_ID" && "$current" != REPLACE_ME* ]]; then
+    if grep -qF "$current" <<<"$kv_rows"; then
+      KV_ID="$current"
+    elif more_pages "$kv_rows"; then
+      die "the namespace list has more than one page, so it cannot be told whether $current is yours. Re-run with KV_NAMESPACE_ID=<id>"
+    else
+      note "the namespace id in the manifest is not in this account (a fresh clone carries the author's)"
+    fi
+  fi
   if [[ -z "$KV_ID" ]]; then
     out="$(telnyx-edge storage kv create --name fieldlink 2>&1)" || {
       # Most likely it exists from an earlier run: look it up.
-      out="$(telnyx-edge storage kv list 2>&1 | grep -i 'fieldlink' || true)"
+      out="$(grep -i 'fieldlink' <<<"$kv_rows" || true)"
     }
     KV_ID="$(grep -Eo -m 1 "$UUID_RE" <<<"$out" | sed -n '1p' || true)"
     [[ -n "$KV_ID" ]] || die "could not read the namespace id. Run 'telnyx-edge storage kv list' and re-run with KV_NAMESPACE_ID=<id>"
@@ -107,10 +124,22 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
   fi
 
   # --- 4. register functions -----------------------------------------------------
-  register() { # register <name> <toml> <placeholder> <override>
-    local name="$1" toml="$2" placeholder="$3" id="${4:-}"
+  func_rows="$(telnyx-edge list 2>&1)" || die "could not list functions: $func_rows"
+  register() { # register <name> <toml> <override>
+    local name="$1" toml="$2" id="${3:-}"
     local current; current="$(toml_value "$toml" func_id)"
-    [[ -z "$id" && "$current" != REPLACE_ME* ]] && id="$current"
+    if [[ -z "$id" && "$current" != REPLACE_ME* ]]; then
+      if grep -qF "$current" <<<"$func_rows"; then
+        id="$current"
+      elif more_pages "$func_rows"; then
+        die "the function list has more than one page, so it cannot be told whether $current is yours. Re-run with the id set (see header)"
+      else
+        note "the $name func_id in the manifest is not in this account (a fresh clone carries the author's)"
+        # An earlier run that stopped half way may already have registered it.
+        id="$(awk -v n="$name" '$2 == n { print $1; exit }' <<<"$func_rows")"
+        [[ -z "$id" ]] || note "found $name already registered in this account"
+      fi
+    fi
     if [[ -z "$id" ]]; then
       # new-func scaffolds into ./<name>; do that in a scratch directory and keep only the id.
       local scratch; scratch="$(mktemp -d)"
@@ -121,13 +150,13 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
       [[ "$id" =~ ^$UUID_RE$ ]] || die "could not read func_id for $name. Run 'telnyx-edge list' and re-run with the id set (see header)"
       note "$name registered"
     fi
-    toml_set "$toml" "$placeholder" "$id"
+    toml_set "$toml" func_id "$id"
     note "$name func_id $id"
     REGISTERED_ID="$id"
   }
   say "Functions"
-  register telemetry-ingest "$INGEST_TOML" REPLACE_ME_INGEST_FUNC_ID "${INGEST_FUNC_ID:-}"; INGEST_ID="$REGISTERED_ID"
-  register fleet-api "$API_TOML" REPLACE_ME_API_FUNC_ID "${API_FUNC_ID:-}"
+  register telemetry-ingest "$INGEST_TOML" "${INGEST_FUNC_ID:-}"; INGEST_ID="$REGISTERED_ID"
+  register fleet-api "$API_TOML" "${API_FUNC_ID:-}"
 
   # --- 5. Telnyx API binding -----------------------------------------------------
   say "Telnyx API binding (lets fleet-api read SIM status and data usage)"
@@ -140,11 +169,17 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
   # --- 6. write ids into the manifests ---------------------------------------------
   say "Writing ids into telnyx.toml"
   INGEST_URL="${INGEST_URL:-$(invoke_url "$INGEST_ID")}"
-  [[ -n "$INGEST_URL" ]] || die "could not read the telemetry-ingest invoke URL from 'telnyx-edge list'. Re-run with INGEST_URL=<url> (see header)"
-  toml_set "$INGEST_TOML" REPLACE_ME_KV_NAMESPACE_ID "$KV_ID"
-  toml_set "$API_TOML" REPLACE_ME_KV_NAMESPACE_ID "$KV_ID"
-  toml_set "$API_TOML" REPLACE_ME_INGEST_URL "$INGEST_URL"
-  note "edge/ingest/telnyx.toml and edge/api/telnyx.toml updated (commit them)"
+  toml_set "$INGEST_TOML" id "$KV_ID"
+  toml_set "$API_TOML" id "$KV_ID"
+  if [[ -n "$INGEST_URL" ]]; then
+    toml_set "$API_TOML" INGEST_URL "$INGEST_URL"
+  else
+    # A function that has never been shipped may have no URL yet. fleet-api needs
+    # it (for the canary), so it is written after telemetry-ingest ships, below.
+    URL_PENDING=1
+    note "telemetry-ingest has no invoke URL yet; it is written into edge/api/telnyx.toml after the first deploy"
+  fi
+  note "edge/ingest/telnyx.toml and edge/api/telnyx.toml hold this account's ids (commit them in your own copy)"
 fi
 
 say "Checking the manifests for unfilled placeholders"
@@ -161,6 +196,12 @@ say "Checking the bundles before shipping"
 
 say "Shipping telemetry-ingest (owns the Device actor)"
 telnyx-edge ship --from-dir "$ROOT/edge/ingest" --yes
+if [[ $URL_PENDING -eq 1 ]]; then
+  INGEST_URL="$(invoke_url "$(toml_value "$INGEST_TOML" func_id)")"
+  [[ -n "$INGEST_URL" ]] || die "could not read the telemetry-ingest invoke URL from 'telnyx-edge list'. Re-run with INGEST_URL=<url> (see header)"
+  toml_set "$API_TOML" INGEST_URL "$INGEST_URL"
+  note "edge/api/telnyx.toml INGEST_URL $INGEST_URL"
+fi
 say "Shipping fleet-api"
 telnyx-edge ship --from-dir "$ROOT/edge/api" --yes
 

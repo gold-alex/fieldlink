@@ -11,6 +11,8 @@
     command     queue a downlink command for a device         (admin token)
     config      show or change thresholds and flags in KV     (admin token)
     sim-action  enable / disable / standby the device's SIM   (admin token)
+    state       one device's state as the backend holds it    (admin token)
+    sim-sessions  the SIM's recent data sessions, from Telnyx   (admin token)
 
 Configuration comes from the environment, optionally loaded from a ``.env``
 file in the current directory or the repository root. Flags override it.
