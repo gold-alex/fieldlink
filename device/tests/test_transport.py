@@ -73,8 +73,10 @@ class Server:
                     )
                 else:
                     out = b"HTTP/1.1 200 OK\r\ncontent-length: %d\r\n\r\n" % len(payload) + payload
-                conn.sendall(out)
+                # Count before sending: the client can read the reply, and the test compare the
+                # counters, before this thread runs again.
                 self.raw_out += len(out)
+                conn.sendall(out)
                 served += 1
                 if headers.get("connection") == "close" or served == self.close_after:
                     return
