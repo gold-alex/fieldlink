@@ -43,7 +43,7 @@ What has been verified, and where:
 Needs Node 22.12+ (CI uses 24) and Python 3.11+.
 
 ```bash
-git clone <this repo> && cd <this repo>
+git clone https://github.com/gold-alex/fieldlink.git && cd fieldlink
 cd edge && npm ci && npm run dev          # terminal 1: local backend
 ```
 

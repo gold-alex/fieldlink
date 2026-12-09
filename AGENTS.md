@@ -36,7 +36,7 @@ scripts/check-repo.sh
 - Every bug fix gets a test that fails without it.
 - Check Telnyx platform behaviour against the docs or the SDK types; do not guess it.
 
-## Work in progress: ESP32 + BME280 as the device
+## The device: ESP32 + BME280
 
 The hardware is an Inland ESP32 dev board with a BME280 (temperature, humidity, pressure). It
 joins an iPhone's Personal Hotspot over Wi-Fi; the iPhone carries the Telnyx eSIM. The brief
