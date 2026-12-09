@@ -32,14 +32,45 @@ The step that is missing from this list, and was missing on the day, is selectin
 
 ## Proof the telemetry went over cellular
 
-TODO(author): for one specific run, show these together:
+One run: the board on the phone's hotspot from 19:43 UTC on 2026-12-09, with the Telnyx eSIM as the phone's data line. The pieces, in the order they establish the path:
 
-1. the board's `agent_start` line with `"expected_gateway": "172.20.10.1"`, and its `wifi_joined` line showing that gateway (for a benchmark run on the laptop agent: its start line with `route=gateway 172.20.10.1` and `require_cellular=True`)
-2. the ingest log line for one `seq` from that run (it proves arrival, not the path: the platform does not expose the caller's address)
-3. the SIM's data counter before and after, and `live_data_session: connected`, from `./fieldlink diagnose <device>`
-4. the output of `./fieldlink sim-sessions <device>` covering the same minutes: a data session on the Telnyx APN, with the radio technology and network it used
+**1. The board joined the phone and nothing else.** From its serial log (the clock reads 2000-01-01 until NTP answers):
 
-Also state how other networks were ruled out (phone Wi-Fi off, Allow Cellular Data Switching off, the board's gateway guard, and for the benchmark the laptop's Wi-Fi off or joined only to the hotspot and Ethernet unplugged).
+```json
+{"rssi": -40, "evt": "wifi_joined", "level": "info", "ip": "172.20.10.12", "gateway": "172.20.10.1", "component": "device", "ts": "2000-01-01T00:00:02Z"}
+{"dropped": 0, "pending": 1, "expected_gateway": "172.20.10.1", "ts": "2000-01-01T00:00:02Z", "evt": "agent_start", "epoch": 1796780412, "tls": true, "next_seq": 3526, "component": "device", "interval_s": 10.0, "level": "info", "sensor": "BME280 on I2C 0x77", "device_id": "esp32-01"}
+{"duplicate": 0, "status": 200, "evt": "sent", "seq_min": 3530, "accepted": 1, "seq_max": 3530, "ts": "2026-12-09T19:44:14Z", "rtt_ms": 4055, "n": 1, "wire_up": 440, "component": "device", "pending": 0, "wire_down": 38, "level": "info"}
+```
+
+**2. That reading arrived.** The ingest function's line for the same `seq`, from `telnyx-edge logs telemetry-ingest` (it proves arrival, not the path: the platform does not expose the caller's address):
+
+```json
+{"ts":"2026-12-09T19:44:15.373Z","level":"info","component":"telemetry-ingest","evt":"ingest","req_id":"2290e723a025","device_id":"esp32-01","transport":"https","status":200,"outcome":"accepted","latency_ms":1652,"bytes_in":174,"n":1,"seq":3530,"epoch":1796780412,"kid":"k1","accepted":1,"late":0,"duplicate":0,"stale_epoch":0,"rejected":0,"lag_ms":3411,"lag_oldest_ms":3411,"skew_ms":3322}
+```
+
+**3. The SIM had a data session, and the network recorded it.** `./fieldlink sim-sessions esp32-01` during the run:
+
+```
+  seen by network       type  state   radio  network  apn                                        ip
+  2026-12-09T17:57:15Z  data  create  EUTRA  310-260  dc2-telnyx-internet-01.mnc210.mcc311.gprs  100.123.192.102
+  2026-12-09T17:57:11Z  data  create  EUTRA  310-260  dc2-telnyx-internet-01.mnc210.mcc311.gprs  100.123.240.113
+```
+
+and `./fieldlink diagnose esp32-01`: `sim.live_data_session  connected on PLMN 310-260`.
+
+**4. Traffic through that hotspot carried that session's address.** At 19:49 UTC, while the board was reporting, the Mac joined the same hotspot for a minute and asked three public DNS services where its queries were arriving from ([`bench/results/20261209T194915Z-egress-check.txt`](../bench/results/20261209T194915Z-egress-check.txt)):
+
+```
+opendns: 100.123.240.113
+google:  "64.16.243.224"
+akamai:  100.123.240.113
+```
+
+`100.123.240.113` is the address in the SIM's connectivity log above. `64.16.243.224` is in `64.16.224.0/19`, registered to TELNYX LLC. This is the step that ties the bytes to the SIM; steps 1 to 3 were all true during the morning run that went over the phone's other line.
+
+**5. What the data counter said.** `sim.data_usage  0.01 MB of 512.00 MB`: unchanged since before the first byte. It is not evidence either way on this timescale.
+
+Other networks were ruled out by the board's gateway guard (it refuses to send unless its gateway is `172.20.10.1`), by the phone not being joined to any Wi-Fi network, and by step 4.
 
 ## What failed
 
