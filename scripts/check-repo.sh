@@ -35,7 +35,15 @@ if grep -nE '"[~^]|"\*"|"latest"' edge/package.json edge/ingest/package.json edg
   bad "a package.json dependency is not pinned to an exact version"
 fi
 
-# 5. Not a failure, but nothing should be published with these still in place.
+# 5. The deploy script's placeholder guard still works (regression test for the
+#    first deploy, where a `grep REPLACE_ME` guard matched the manifests' own
+#    comment lines and could never pass).
+if ! out="$(scripts/test-bootstrap-guard.sh 2>&1)"; then
+  echo "$out"
+  bad "scripts/test-bootstrap-guard.sh failed"
+fi
+
+# 6. Not a failure, but nothing should be published with these still in place.
 todo="$(grep -c 'TODO(author)' README.md BENCHMARK.md docs/*.md | grep -v ':0$' || true)"
 if [[ -n "$todo" ]]; then
   echo "note: sections still waiting on the author (TODO(author) markers per file):"

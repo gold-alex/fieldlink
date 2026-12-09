@@ -16,7 +16,7 @@ binding = "FLEET_DEVICES"
 type    = "Device"
 
 [storage.kv.FLEET_KV]
-id = "REPLACE_ME_KV_NAMESPACE_ID"
+id = "884381e4-d6e0-4b60-83e6-237c47f4833f"
 
 # Pre-authenticated Telnyx client: SIM status, data usage, enable/disable/standby.
 [telnyx]
@@ -24,11 +24,11 @@ binding = "TELNYX"
 
 [env_vars]
 # Where the canary sends its signed probe.
-INGEST_URL  = "REPLACE_ME_INGEST_URL"
+INGEST_URL  = "https://telemetry-ingest-38c48e0d-a.telnyxcompute.com"
 DEFAULT_KID = "k1"
 
 [edge_compute]
-func_id   = "REPLACE_ME_API_FUNC_ID"
+func_id   = "22240356-8df9-43f6-991c-5a9760e6f8de"
 func_name = "fleet-api"
 
 # Secrets this function reads from its environment:

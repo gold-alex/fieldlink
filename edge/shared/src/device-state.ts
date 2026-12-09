@@ -628,6 +628,10 @@ export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
 
   const round = (x: number, d = 2) => Math.round(x * 10 ** d) / 10 ** d;
   const deliveredDenominator = c.accepted + c.lost + state.missing.length;
+  // Copy, do not alias: the summary and `window` reach the caller in one
+  // document, and the platform's actor codec refuses a repeated reference
+  // ("cannot encode circular reference") where JSON would not.
+  const latestEntry = w[w.length - 1];
 
   return {
     device_id: state.device_id,
@@ -643,7 +647,7 @@ export function summarize(state: DeviceState, nowMs: number): DeviceSummary {
     epoch: state.epoch,
     max_seq: state.max_seq,
     gaps_open: state.missing.length,
-    latest: w[w.length - 1] ?? null,
+    latest: latestEntry ? { ...latestEntry } : null,
     window: {
       count: w.length,
       temp_min_c: temps.length ? Math.min(...temps) : null,

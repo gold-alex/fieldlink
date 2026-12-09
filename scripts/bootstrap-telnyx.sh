@@ -22,7 +22,7 @@
 #
 # If a CLI command's output cannot be parsed (the CLI changes between
 # releases), the script stops and says which value to set by hand:
-#   KV_NAMESPACE_ID=... INGEST_FUNC_ID=... API_FUNC_ID=... scripts/bootstrap-telnyx.sh
+#   KV_NAMESPACE_ID=... INGEST_FUNC_ID=... API_FUNC_ID=... INGEST_URL=... FLEET_API_URL=... scripts/bootstrap-telnyx.sh
 
 set -euo pipefail
 
@@ -54,6 +54,10 @@ env_set() { # env_set KEY value  -> create or replace KEY in .env
   cat "$tmp" > "$ENV_FILE"; rm -f "$tmp"
 }
 env_get() { [[ -f "$ENV_FILE" ]] && sed -nE "/^$1=(.*)$/{s//\1/p;q;}" "$ENV_FILE" || true; }
+invoke_url() { # invoke_url <func_id> -> the function's INVOKE URL as `telnyx-edge list` prints it
+  local rows; rows="$(telnyx-edge list 2>/dev/null || true)"
+  grep -m 1 -F "$1" <<<"$rows" | grep -oE -m 1 'https://[^[:space:]]+' || true
+}
 
 # --- 1. prerequisites --------------------------------------------------------
 say "Checking prerequisites"
@@ -135,14 +139,21 @@ if [[ $SHIP_ONLY -eq 0 ]]; then
 
   # --- 6. write ids into the manifests ---------------------------------------------
   say "Writing ids into telnyx.toml"
-  INGEST_URL="https://telemetry-ingest-${INGEST_ID:0:10}.telnyxcompute.com"
+  INGEST_URL="${INGEST_URL:-$(invoke_url "$INGEST_ID")}"
+  [[ -n "$INGEST_URL" ]] || die "could not read the telemetry-ingest invoke URL from 'telnyx-edge list'. Re-run with INGEST_URL=<url> (see header)"
   toml_set "$INGEST_TOML" REPLACE_ME_KV_NAMESPACE_ID "$KV_ID"
   toml_set "$API_TOML" REPLACE_ME_KV_NAMESPACE_ID "$KV_ID"
   toml_set "$API_TOML" REPLACE_ME_INGEST_URL "$INGEST_URL"
   note "edge/ingest/telnyx.toml and edge/api/telnyx.toml updated (commit them)"
 fi
 
-grep -q REPLACE_ME "$INGEST_TOML" "$API_TOML" && die "telnyx.toml still has REPLACE_ME values; run without --ship first"
+say "Checking the manifests for unfilled placeholders"
+if unfilled="$("$ROOT/scripts/check-placeholders.sh" "$INGEST_TOML" "$API_TOML")"; then
+  note "none"
+else
+  die "telnyx.toml still has unfilled placeholder values; run without --ship first:
+$(sed 's/^/    /' <<<"$unfilled")"
+fi
 
 # --- 7. deploy -------------------------------------------------------------------
 say "Checking the bundles before shipping"
@@ -154,10 +165,14 @@ say "Shipping fleet-api"
 telnyx-edge ship --from-dir "$ROOT/edge/api" --yes
 
 # --- 8. local environment ---------------------------------------------------------
+# The hosts are read from the CLI, not derived from a template: the INVOKE URL
+# column of `telnyx-edge list` is the platform's own statement of the host.
 INGEST_ID="$(toml_value "$INGEST_TOML" func_id)"
 API_ID="$(toml_value "$API_TOML" func_id)"
-INGEST_URL="https://telemetry-ingest-${INGEST_ID:0:10}.telnyxcompute.com"
-FLEET_API_URL="https://fleet-api-${API_ID:0:10}.telnyxcompute.com"
+INGEST_URL="${INGEST_URL:-$(invoke_url "$INGEST_ID")}"
+FLEET_API_URL="${FLEET_API_URL:-$(invoke_url "$API_ID")}"
+[[ -n "$INGEST_URL" ]]    || die "could not read the telemetry-ingest invoke URL from 'telnyx-edge list'. Re-run with INGEST_URL=<url> (see header)"
+[[ -n "$FLEET_API_URL" ]] || die "could not read the fleet-api invoke URL from 'telnyx-edge list'. Re-run with FLEET_API_URL=<url> (see header)"
 env_set INGEST_URL "$INGEST_URL"
 env_set FLEET_API_URL "$FLEET_API_URL"
 

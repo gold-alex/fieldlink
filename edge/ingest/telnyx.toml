@@ -15,10 +15,10 @@ type    = "Device"
 
 # Registry (device -> sim_card_id), runtime config, SIM status cache.
 [storage.kv.FLEET_KV]
-id = "REPLACE_ME_KV_NAMESPACE_ID"
+id = "884381e4-d6e0-4b60-83e6-237c47f4833f"
 
 [edge_compute]
-func_id   = "REPLACE_ME_INGEST_FUNC_ID"
+func_id   = "38c48e0d-acf6-4ceb-baed-c0493d4c8647"
 func_name = "telemetry-ingest"
 
 # Secrets this function reads from its environment (set once per organisation):

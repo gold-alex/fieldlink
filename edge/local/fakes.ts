@@ -8,8 +8,10 @@
  *
  *   actors   one instance per name; calls to an instance run one at a time;
  *            a turn's writes commit together or, if the method throws, not at
- *            all; arguments and results cross the boundary by value; one
- *            alarm per instance; `_`-prefixed methods are not callable
+ *            all; arguments and results cross the boundary by value, and a
+ *            value whose graph contains a repeated reference is rejected, as
+ *            the platform's actor codec does; one alarm per instance;
+ *            `_`-prefixed methods are not callable
  *   KV       string values, prefix list, TTL expiry
  *   SIM API  the fields sim.ts reads, plus enable / disable / standby
  *
@@ -19,6 +21,36 @@
 import { type DeviceActorApi, type DeviceNamespaceLike } from "../shared/src/actor-contract";
 import { type KvLike } from "../shared/src/registry";
 import { type SimApi } from "../shared/src/sim";
+
+/**
+ * The platform's actor codec refuses to encode a value whose object graph
+ * contains a repeated reference — a shared subgraph just as much as a true
+ * cycle — and reports it as "cannot encode circular reference" with the path
+ * (CodecError), where JSON would have coped silently. structuredClone, used
+ * below for the by-value crossing, preserves shared references without a
+ * word, so without this check the fake happily passes code the platform
+ * rejects. (Bitten on the first deploy: Device.snapshot returned
+ * summary.latest and window[last] as one object, and every fleet-api device
+ * read answered 500.)
+ */
+export function assertCodecEncodable(value: unknown): void {
+  const seen = new Set<object>();
+  const walk = (v: unknown, path: string): void => {
+    if (typeof v !== "object" || v === null) return;
+    if (seen.has(v)) {
+      const err = new Error(`failed to encode: cannot encode circular reference at ${path}`);
+      err.name = "CodecError";
+      throw err;
+    }
+    seen.add(v);
+    if (Array.isArray(v)) {
+      v.forEach((item, i) => walk(item, `${path}[${i}]`));
+    } else {
+      for (const [k, item] of Object.entries(v)) walk(item, `${path}.${k}`);
+    }
+  };
+  walk(value, "");
+}
 
 // ---------------------------------------------------------------------------
 // Actor runtime
@@ -127,7 +159,9 @@ export class FakeActorRuntime {
                     err.name = "ActorUnknownMethodError";
                     throw err;
                   }
+                  assertCodecEncodable(args);
                   const out = await (fn as (...a: unknown[]) => unknown).apply(actor, structuredClone(args));
+                  assertCodecEncodable(out);
                   return structuredClone(out);
                 });
               };

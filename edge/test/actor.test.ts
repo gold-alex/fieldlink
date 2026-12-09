@@ -43,6 +43,21 @@ describe("Device actor", () => {
     return { runtime, ns: runtime.namespace() };
   };
 
+  it("returns snapshots with no repeated reference (the platform codec rejects those as circular)", async () => {
+    // On the deployed platform, Device.snapshot failed to encode because
+    // summary.latest and window[last] were the same object:
+    //   "failed to encode response: cannot encode circular reference at .window[N]"
+    // The fake now refuses that shape itself, so this call throws if the
+    // alias ever comes back; the assertions name the required relationship.
+    const { ns } = make();
+    const stub = ns.idFromName("d1");
+    await stub.ingest(call([reading(1, T0), reading(2, T0)], T0));
+    await stub.enqueueCommand("set_interval", { seconds: 30 }, T0);
+    const snap = await stub.snapshot(T0);
+    expect(snap.summary.latest).toEqual(snap.window[1]);
+    expect(snap.summary.latest).not.toBe(snap.window[1]);
+  });
+
   it("accepts a reading exactly once when 50 copies race", async () => {
     const { ns } = make();
     const stub = ns.idFromName("d1");
