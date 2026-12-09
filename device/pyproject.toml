@@ -12,7 +12,11 @@ dependencies = []
 fieldlink = "fieldlink.__main__:main"
 
 [dependency-groups]
-dev = ["pytest==9.2.0", "ruff==0.17.6"]
+dev = [
+    "mpy-cross==1.29.0.post2",
+    "pytest==9.2.0",
+ "ruff==0.17.6",
+]
 
 [build-system]
 requires = ["setuptools==84.2.1"]

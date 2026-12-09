@@ -457,6 +457,14 @@ def test_transient_backoff_grows_jittered_capped_and_success_resets():
     assert delay <= 1.0  # back at the base after a success
 
 
+def test_backoff_equal_jitter_never_below_half_ceiling():
+    # A mutation that removes the lower half (delay = rand() * ceiling)
+    # returns 0 when rand() == 0. The correct "equal jitter" formula
+    # always returns at least ceiling / 2.
+    assert flcore.backoff_delay(1, 1.0, 300.0, lambda: 0.0, floor=0.0) == 0.5
+    assert flcore.backoff_delay(3, 2.0, 300.0, lambda: 0.0, floor=0.0) == 4.0
+
+
 def test_retry_after_is_honoured_as_a_floor():
     core = make_core()
     enqueue(core, 1)

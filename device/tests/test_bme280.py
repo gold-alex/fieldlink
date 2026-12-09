@@ -62,6 +62,15 @@ def test_worked_example_temperature_is_exact():
     assert t100 / 100 == pytest.approx(compensate_t_double(ADC_T)[0], abs=0.01)
 
 
+def test_compensate_temp_rounds_with_the_plus_128_term():
+    # Synthetic calibration (dig_t1=0, dig_t2=1, dig_t3=0) with adc_t chosen
+    # so that t_fine = 100. The +128 term is the half-up rounding step:
+    # (500 + 128) >> 8 = 2; without it the result truncates to 1.
+    t100, t_fine = bme280.compensate_temp(100 * 16384, (0, 1, 0))
+    assert t_fine == 100
+    assert t100 == 2
+
+
 def test_worked_example_pressure_is_exact():
     _t100, t_fine = bme280.compensate_temp(ADC_T, DIG_T)
     p_q24 = bme280.compensate_press(ADC_P, t_fine, DIG_P)

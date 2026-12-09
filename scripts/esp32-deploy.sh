@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Copy the FieldLink ESP32 firmware (and config.json) to the board over USB.
+# Copy the FieldLink ESP32 firmware (precompiled .mpy) and config.json to the board.
+#
+# Compiles flcore, flapp, storage, bme280 and the agent module with mpy-cross,
+# copies the .mpy files, and leaves main.py as a tiny stub. Removes stale .py
+# copies of those modules from the board.
 #
 # Refuses to run when config.json is missing or still has REPLACE_WITH_
-# placeholders, and never prints any config value (certainly not the secret).
+# placeholders, and never prints any config value.
 #
 #   scripts/esp32-deploy.sh                 # uses /dev/cu.usbserial-0001
 #   ESP32_PORT=/dev/cu.usbserial-XXXX scripts/esp32-deploy.sh
@@ -12,11 +16,16 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 ESP32="$ROOT/device/esp32"
 PORT="${ESP32_PORT:-/dev/cu.usbserial-0001}"
 MP="${MPREMOTE:-$ROOT/device/.venv/bin/mpremote}"
+MPCROSS="${MPCROSS:-$ROOT/device/.venv/bin/mpy-cross}"
 CFG="$ESP32/config.json"
+TMPDIR="$(mktemp -d)"
+trap 'rm -rf "$TMPDIR"' EXIT
 
 fail() { echo "deploy: FAIL: $*" >&2; exit 1; }
 
 [[ -x "$MP" ]] || fail "mpremote not found at $MP (create the device venv first)"
+[[ -x "$MPCROSS" ]] || MPCROSS="$(command -v mpy-cross || true)"
+[[ -x "$MPCROSS" ]] || fail "mpy-cross not found (install via 'uv add --dev mpy-cross' or put it on PATH)"
 [[ -f "$CFG" ]] || fail "config.json missing: cp device/esp32/config.example.json device/esp32/config.json and fill it in"
 grep -q "REPLACE_WITH" "$CFG" && fail "config.json still contains REPLACE_WITH_ placeholders - fill in every value first"
 
@@ -43,10 +52,34 @@ if problems:
     sys.exit(1)
 PY
 
-for f in flcore.py flapp.py bme280.py storage.py main.py selftest.py; do
+# Compile portable logic and agent module to .mpy.
+for mod in flcore flapp storage bme280 flmain; do
+  src="$ESP32/$mod.py"
+  [[ -f "$src" ]] || fail "missing device/esp32/$mod.py"
+  "$MPCROSS" -march=xtensawin -o "$TMPDIR/$mod.mpy" "$src"
+  echo "deploy: compiled $mod.mpy"
+done
+
+# Copy compiled modules.
+for mod in flcore flapp storage bme280 flmain; do
+  "$MP" connect "$PORT" fs cp "$TMPDIR/$mod.mpy" ":$mod.mpy" >/dev/null
+  echo "deploy: copied $mod.mpy"
+done
+
+# Copy the stub and self-test as .py.
+for f in main.py selftest.py; do
   [[ -f "$ESP32/$f" ]] || fail "missing device/esp32/$f"
   "$MP" connect "$PORT" fs cp "$ESP32/$f" ":$f" >/dev/null
   echo "deploy: copied $f"
+done
+
+# Remove stale .py copies of compiled modules from the board.
+for mod in flcore flapp storage bme280 flmain; do
+  "$MP" connect "$PORT" fs rm ":$mod.py" >/dev/null 2>&1 || true
+done
+# Remove any differently-named stale agent module that might exist.
+for stale in agent.mpy agent.py; do
+  "$MP" connect "$PORT" fs rm ":$stale" >/dev/null 2>&1 || true
 done
 
 "$MP" connect "$PORT" fs cp "$CFG" ":config.json" >/dev/null

@@ -37,9 +37,10 @@ MAX_REPLY_BYTES = 16 * 1024
 
 
 class TransportError(Exception):
-    def __init__(self, stage, message):
+    def __init__(self, stage, message, errno=None):
         super().__init__(message)
         self.stage = stage
+        self.errno = errno
 
 
 # ---------------------------------------------------------------------------

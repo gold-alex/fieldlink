@@ -396,6 +396,8 @@ It checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock convers
 
 **Limits, stated plainly.** The clock is unset until NTP answers: readings sampled before the first sync are held in RAM (up to 512, then oldest dropped) and stamped from ticks once the clock is set — they are lost if power drops before that first sync. Floats are single precision on this build; values are quantised to integers at enqueue so the wire text is exact. The root filesystem is littlefs2 (`vfs.mount()` prints `[(<VfsLfs2>, '/')]`); temp-file/rename and NVS ordering keep a power cut from losing an unsent reading (at worst the backend sees a duplicate). The epoch is a uint32 on the wire, stored two's-complement in NVS. TLS verification is mandatory and has not been weakened for these runs.
 
+**Memory budget.** System heap free is about 137 kB at boot, about 80 kB after Wi-Fi joins, about 54 kB after the pinned Python-heap growth of about 32 kB, and about 10 kB during a TLS handshake. The firmware modules are precompiled with `mpy-cross` because compiling `flcore.py` on the board alone takes 59 kB of system heap. Batches are 20 readings per request. The CA file is ISRG Root X1. This run was over lab Wi-Fi, not the cellular SIM.
+
 > None of this has run over the cellular SIM yet: the board was proven against the local backend over lab Wi-Fi, so this section describes behaviour and how to reproduce it, not results. TLS to the deployed functions is exercised once the deploy exists.
 
 ## Cost and reporting interval
