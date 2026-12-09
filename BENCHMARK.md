@@ -1,6 +1,6 @@
 # What does one telemetry report cost over a Telnyx SIM?
 
-> **Status: one cellular session is in (2026-12-09): the idle control, the 760-request main run and a short keep-alive probe.** The probe was one trial at five gaps instead of the planned 55 minutes, the idle control was 5 minutes, and the SIM's data counter stayed flat while the data session was open, then posted 75.4 MB for the whole session when it was closed, most of it the phone's own traffic. So there is a SIM-side total and a billed rate, but no per-run SIM/device ratio (that the traffic was on the SIM is shown by its session address; see Conditions). Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
+> **Status: the cellular work was done on 2026-12-09: an idle control and a 760-request main run, a short keep-alive probe, and a second idle control and main run with the data session closed around each.** The probe was one trial at five gaps instead of the planned 55 minutes, the idle control was 5 minutes, and the SIM's data counter stayed flat while the data session was open, then posted 75.4 MB for the whole session when it was closed, most of it the phone's own traffic. The idle control and the main run were then repeated with the session closed around each, which gives a SIM/device ratio: at most 2.45, about 1.4 after subtracting the phone's background, with the uncertainty stated where it is reported (that the traffic was on the SIM is shown by its session address; see Conditions). Nothing in this file is estimated, borrowed from a vendor page or measured on Wi-Fi and presented as cellular. The harness has been exercised on loopback and, on 2026-12-09, against the deployed backend over an ordinary internet connection (all three subcommands, labelled `NOT-CELLULAR`), to check that it records and summarises correctly; those numbers are not results and are not kept.
 
 ## The question
 
@@ -97,7 +97,7 @@ Failed requests stay in `requests.jsonl` with the stage they failed at, and are 
 
 ## Results
 
-One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). Nothing below is edited by hand. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was cut to one trial at five gaps (9 minutes, not 55); and the SIM's data counter did not move while it was being watched, so the per-run byte counts are the device's and are not checked against the SIM's own; the SIM-side total that appeared once the session was closed is under "Device side against SIM side". That the traffic was on the SIM is established another way, below.
+One session on 2026-12-09, from `bench report` over the two run folders in [`bench/results/`](bench/results/). The tables and the lists under them are the report's output, unedited; the paragraphs between them, and the whole of "Rerun with the data session closed around each run", are written by hand from the files they name. Three things differ from the method above, all for lack of time before the deadline, and all are stated where they matter: the idle control ran for 5 minutes, not 10; the keep-alive probe was cut to one trial at five gaps (9 minutes, not 55); and the SIM's data counter did not move while it was being watched, so the per-run byte counts are the device's and are not checked against the SIM's own; the SIM-side total that appeared once the session was closed is under "Device side against SIM side". That the traffic was on the SIM is established another way, below.
 
 ### Conditions
 
@@ -200,9 +200,44 @@ A second SIM-side source says why. Telnyx's wireless detail records for the SIM,
 What that number is, and is not:
 
 - It is one record for a whole data session and everything that used it. The record does not give the session's start; the connectivity log shows the internet-APN session open since 17:57 UTC. The traffic this harness counted in that time is 5.0885 MB for the main run and 0.075 MB for the probe. The board's 20-minute run, the harness's own calls to fleet-api and the two address checks add to that and were not counted byte for byte. The rest, by far the larger part of 75 MB, was sent by nothing measured here. With the Mac behind its packet filter, what is left is the phone's own traffic while the Telnyx line was its data line (from about 18:43 UTC); that attribution is by elimination, not by measurement. This is threat 1 below with a number on it.
-- It therefore gives no SIM/device ratio for the benchmark. One session record cannot be split by time. To get a ratio, the session has to be closed immediately before and after each run so that each run gets its own record; that is the change to the method this session points to, and it was found too late to run again.
+- It therefore gives no SIM/device ratio for the first run. One session record cannot be split by time. To get a ratio, the session has to be closed immediately before and after each run so that each run gets its own record; that is the change to the method this session points to, and it is what the rerun in the next section does.
 - It settles the unit question (threat 11). The counter (75.378113) divided by the records' total (71.8858) is 1.0486, which is 2^20 / 10^6: the detail records are in 2^20-byte megabytes and the counter is in 10^6-byte megabytes, the same unit as the device-side totals here.
 - It gives a billed rate: 5.606199 USD for 71.874 MB in the records' unit, 0.078 USD per 2^20 bytes, roaming on 310-260.
+
+### Rerun with the data session closed around each run
+
+Having found that usage posts when a session ends, the idle control and the main run were repeated the same afternoon with the phone put through Airplane Mode before and after each, so that Telnyx wrote one record per run. Same plan, same harness, same hotspot and packet filter; `path_violations` 0 in both; the source-address check returned a Telnyx session address and `64.16.243.224` before each. The phone's Telnyx line was set to Low Data Mode by hand, which the laptop cannot verify. Run folders: [`20261209T205715Z-idle`](bench/results/20261209T205715Z-idle/), [`20261209T210809Z-run`](bench/results/20261209T210809Z-run/); records: [`20261209T212545Z-wireless-detail-records.csv`](bench/results/20261209T212545Z-wireless-detail-records.csv).
+
+**Device side, second sample.** 760 of 760 requests succeeded, none retried, 0 of 200 sessions resumed. The numbers reproduce the first run:
+
+| cell | bytes per reading, first run | second run | latency p50 / p95, first run | second run |
+|---|---:|---:|---:|---:|
+| fresh-b1 | 9,063.2 | 9,039.1 | 848.6 / 1,988.6 ms | 703.9 / 1,701.9 ms |
+| resume-b1 | 9,158.3 | 9,132.4 | | 645.1 / 1,791.7 ms |
+| keepalive-b1 | 889.4 | 864.1 | 335.2 / 1,217.3 ms | 293.5 / 1,139.2 ms |
+| fresh-b10 | 1,012.5 | 1,009.4 | | 681.2 / 1,704.8 ms |
+| keepalive-b10 | 208.6 | 205.0 | | 349.3 / 1,635.6 ms |
+| fresh-b50 | 298.0 | 296.5 | | 809.8 / 2,645.6 ms |
+| keepalive-b50 | 139.1 | 137.6 | | 393.6 / 2,952.2 ms |
+
+(First-run latencies for the cells left blank are in the latency table above.) The harness counted 5.0654 MB on its own sockets.
+
+**SIM side.** One record per session, converted here to 10^6-byte megabytes (records are in 2^20-byte megabytes; the counter's own deltas agree: 2.359940 and 12.393784 MB).
+
+| session | open | SIM billed | harness counted | cost |
+|---|---|---:|---:|---:|
+| idle control (no telemetry) | 20:56:22 to 21:04:50 UTC, 508 s | 2.360 MB | 0 | 0.175548 USD |
+| main run | 21:05:37 to 21:24:41 UTC, 1,144 s | 12.393 MB | 5.0654 MB | 0.921889 USD |
+
+**The ratio, and how far it can be trusted.**
+
+- Upper bound: 12.393 / 5.0654 = **2.45**. Everything the SIM carried in that session against what the harness counted.
+- Adjusted for the phone's background at the idle session's rate (2.360 MB in 508 s, 0.279 MB a minute, 5.314 MB over 1,144 s): (12.393 − 5.314) / 5.0654 = **1.40**.
+- If the background is instead a fixed amount per session (the burst when a phone comes back from Airplane Mode) and not a rate: (12.393 − 2.360) / 5.0654 = 1.98.
+
+So the SIM billed somewhere between about 1.4 and 2.0 times the bytes the harness counted, and 2.45 at the very most. The spread is the phone: one idle sample of eight and a half minutes cannot say whether its background scales with time. What belongs to the protocol and not the phone, and is missing from the device-side count by construction, is everything below TLS: TCP and IP headers, connection setup and teardown and acknowledgements for 483 new connections, DNS, plus the harness's own 20 calls to fleet-api and its checks before the run. A ratio near the low end is what those would explain; this measurement cannot place it more precisely than that.
+
+What it means for the cost table: the megabytes per month below are device-side and should be multiplied by at least 1.4 to estimate what a SIM is billed for this traffic through a phone. A dedicated modem would remove the phone's share and is the way to pin the number down.
 
 ### The ESP32 against the SIM counter
 
@@ -252,7 +287,7 @@ Latency follows the same split: 849 ms at the median for a report that opens a c
 
 For this use case (a temperature reading that matters within a minute or two), a fresh connection every 60 s is 392 MB a month per device, which fits under the 512 MB limit on this SIM group with little room; every 10 s is 2,349 MB and does not fit. A report every 5 minutes is 78 MB. The ESP32 firmware opens a new connection per report because an open TLS session costs it memory it does not have (README, "Memory budget"), so for that device the fresh rows are the ones that apply, and batching several readings into one request every few minutes is the change that would cut its data most.
 
-What the SIM billed that the device never saw is the question this run could not answer. The SIM posts usage when a data session ends, and this session stayed open through every run, so the one SIM-side figure there is covers the whole afternoon: 75.4 MB billed against about 5.2 MB that the harness counted, the difference being mostly the phone itself. The practical points are two. A phone used as the router can cost an order of magnitude more than the telemetry it carries, so a dedicated modem or router is what a real deployment wants. And to reconcile device bytes with billed bytes, close the data session around each run (see "Device side against SIM side").
+What the SIM billed that the device never saw is the question this run could not answer. The SIM posts usage when a data session ends, and in the first session it stayed open through every run, so the one SIM-side figure covers the whole afternoon: 75.4 MB billed against about 5.2 MB that the harness counted, the difference being mostly the phone itself. Repeated with the session closed around each run, the SIM billed 12.39 MB for a run in which the harness counted 5.07 MB: 2.45 times at most, about 1.4 times once the phone's measured background is taken out. The practical points are two. A phone used as the router can cost an order of magnitude more than the telemetry it carries, so a dedicated modem or router is what a real deployment wants. And to reconcile device bytes with billed bytes, close the data session around each run (see "Device side against SIM side").
 
 ## Threats to validity, and limits
 

@@ -20,7 +20,7 @@ There are two device implementations that speak the same protocol. The **ESP32 f
 
 ## Status
 
-> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the traffic carried the SIM's own session address and left through Telnyx's network, and the SIM's data counter posted the usage only when the data session was closed (75.4 MB for the afternoon, most of it the phone's own traffic).
+> The backend is deployed and the URLs below are live. The benchmark ran over the Telnyx eSIM on 2026-12-09 ([BENCHMARK.md](BENCHMARK.md)); the traffic carried the SIM's own session address and left through Telnyx's network, and the SIM's data counter posted the usage only when the data session was closed (75.4 MB for the afternoon, most of it the phone's own traffic). A second run with the session closed around it puts the SIM's bill at about 1.4 times the bytes the device counts, 2.45 times at most.
 
 | | |
 |---|---|
@@ -36,7 +36,7 @@ What has been verified, and where:
 | Device agent survives dead zones, retries and restarts without losing or repeating a `seq` | 465 device tests (laptop agent and ESP32 firmware logic), including TLS on loopback | passing locally and in CI |
 | The same code works on Telnyx Edge Compute (actor alarms, shared actor, KV, Wireless API binding) | deploy, then `./fieldlink sim all --slow` against the live URLs | passed on the deployed functions on 2026-12-09: 16 scenarios, 129 checks, the MQTT scenario included, from an ordinary internet connection (not over the SIM). Details in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md) |
 | Telemetry travels over the Telnyx SIM | the device's gateway guard, the SIM's live data session, and the source address of traffic through the hotspot matched against the SIM's connectivity log (see "How you know it really went over cellular") | shown on 2026-12-09 for the benchmark and for a 20-minute run of the board (122 readings, none lost): traffic through the phone's hotspot arrived from the address in this SIM's own connectivity log and left through Telnyx's network. Evidence in [docs/FIELD-NOTES.md](docs/FIELD-NOTES.md), "Proof the telemetry went over cellular" |
-| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | one cellular session on 2026-12-09: 760 requests in 7 cells, all succeeded, raw data in `bench/results/`. The keep-alive probe was shortened to one trial at five gaps (a connection idle for 60 s survived, 90 s did not). SIM side: usage posted only when the data session closed, as one record for the whole afternoon (75.4 MB, mostly the phone's own traffic), so there is a billed rate but no per-run comparison |
+| Benchmark numbers | [BENCHMARK.md](BENCHMARK.md) | two runs over the SIM on 2026-12-09, 760 requests in 7 cells each, all succeeded, the second reproducing the first to within 3%, raw data in `bench/results/`. The keep-alive probe was shortened to one trial at five gaps (a connection idle for 60 s survived, 90 s did not). SIM side: usage posts only when a data session closes. A rerun with the session closed around each run gives the comparison: the SIM billed 12.39 MB where the harness counted 5.07 MB, 2.45 times at most and about 1.4 times after the phone's measured background is subtracted |
 
 ## Try it in five minutes, with no hardware and no account
 

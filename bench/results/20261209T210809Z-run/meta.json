@@ -1,0 +1,224 @@
+{
+  "run_id": "20261209T210809Z-run",
+  "kind": "run",
+  "started": "2026-12-09T21:08:15.052Z",
+  "path": "cellular-router",
+  "route_start": {
+    "gateway": "172.20.10.1",
+    "interface": "en0"
+  },
+  "expected_gateways": [
+    "172.20.10.1"
+  ],
+  "ingest_url": "https://telemetry-ingest-38c48e0d-a.telnyxcompute.com",
+  "device_id": "bench-01",
+  "sim_side_recorded": true,
+  "host": {
+    "system": "Darwin",
+    "release": "25.6.0",
+    "machine": "arm64",
+    "python": "3.14.7",
+    "openssl": "OpenSSL 3.6.3 9 Jun 2026"
+  },
+  "operator_notes": {
+    "carrier": "310-260",
+    "rat": "LTE",
+    "location": "indoor",
+    "link": "hotspot-wifi",
+    "phone_low_data_mode": "on",
+    "session": "closed by Airplane Mode before and after this run",
+    "egress": "100.123.91.222 \"64.16.243.224\""
+  },
+  "network_seen_start": [
+    {
+      "at": "2026-12-09T21:05:56Z",
+      "last_seen": "2026-12-09T21:05:53Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "fr5-telnyx-ota-01.mnc210.mcc311.gprs",
+      "ipv4": "100.125.207.125",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:53Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T21:05:39Z",
+      "last_seen": "2026-12-09T21:05:36Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.123.218.199",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:36Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T21:05:37Z",
+      "last_seen": "2026-12-09T21:05:34Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.123.91.222",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:34Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T20:56:45Z",
+      "last_seen": "2026-12-09T20:56:42Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "fr5-telnyx-ota-01.mnc210.mcc311.gprs",
+      "ipv4": "100.125.238.166",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T20:56:42Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T20:56:23Z",
+      "last_seen": "2026-12-09T20:56:21Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.122.212.235",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T20:56:21Z",
+      "stop_time": null
+    }
+  ],
+  "plan": {
+    "description": "connection strategy x batch size",
+    "pace_s": 1.0,
+    "cells": [
+      {
+        "name": "fresh-b1",
+        "mode": "fresh",
+        "batch": 1,
+        "requests": 200
+      },
+      {
+        "name": "resume-b1",
+        "mode": "resume",
+        "batch": 1,
+        "requests": 200
+      },
+      {
+        "name": "keepalive-b1",
+        "mode": "keepalive",
+        "batch": 1,
+        "requests": 200
+      },
+      {
+        "name": "fresh-b10",
+        "mode": "fresh",
+        "batch": 10,
+        "requests": 50
+      },
+      {
+        "name": "keepalive-b10",
+        "mode": "keepalive",
+        "batch": 10,
+        "requests": 50
+      },
+      {
+        "name": "fresh-b50",
+        "mode": "fresh",
+        "batch": 50,
+        "requests": 30
+      },
+      {
+        "name": "keepalive-b50",
+        "mode": "keepalive",
+        "batch": 50,
+        "requests": 30
+      }
+    ]
+  },
+  "pace_s": 1.0,
+  "payload_sensor": "macOS AppleSmartBattery (pack temperature, current, voltage, charge, charger contact)",
+  "finished": "2026-12-09T21:23:18.835Z",
+  "route_end": {
+    "gateway": "172.20.10.1",
+    "interface": "en0"
+  },
+  "route_changed_during_run": false,
+  "path_violations": 0,
+  "network_seen_end": [
+    {
+      "at": "2026-12-09T21:05:56Z",
+      "last_seen": "2026-12-09T21:05:53Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "fr5-telnyx-ota-01.mnc210.mcc311.gprs",
+      "ipv4": "100.125.207.125",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:53Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T21:05:39Z",
+      "last_seen": "2026-12-09T21:05:36Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.123.218.199",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:36Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T21:05:37Z",
+      "last_seen": "2026-12-09T21:05:34Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.123.91.222",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T21:05:34Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T20:56:45Z",
+      "last_seen": "2026-12-09T20:56:42Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "fr5-telnyx-ota-01.mnc210.mcc311.gprs",
+      "ipv4": "100.125.238.166",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T20:56:42Z",
+      "stop_time": null
+    },
+    {
+      "at": "2026-12-09T20:56:23Z",
+      "last_seen": "2026-12-09T20:56:21Z",
+      "type": "data",
+      "state": "create",
+      "rat": "EUTRA",
+      "plmn": "310-260",
+      "apn": "dc2-telnyx-internet-01.mnc210.mcc311.gprs",
+      "ipv4": "100.122.212.235",
+      "cell_id": "1CE5515",
+      "start_time": "2026-12-09T20:56:21Z",
+      "stop_time": null
+    }
+  ],
+  "harness_api_calls": 20
+}

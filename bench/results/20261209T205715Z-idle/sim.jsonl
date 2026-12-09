@@ -1,0 +1,12 @@
+{"t":"2026-12-09T20:57:21.691Z","label":"start","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T20:57:57.013Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T20:58:29.903Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T20:59:02.957Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T20:59:35.416Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:00:08.288Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:00:40.819Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:01:13.732Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:01:47.102Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:02:19.666Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:02:25.720Z","label":"settle","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
+{"t":"2026-12-09T21:02:28.372Z","label":"end","consumed_mb":75.830392,"limit_mb":512,"status":"enabled","live_data_session":"connected"}
