@@ -1,0 +1,13 @@
+{
+  "wifi_ssid": "REPLACE_WITH_HOTSPOT_SSID",
+  "wifi_password": "REPLACE_WITH_HOTSPOT_PASSWORD",
+  "ingest_url": "https://REPLACE_WITH_INGEST_HOST/v1/telemetry",
+  "device_id": "REPLACE_WITH_DEVICE_ID",
+  "device_kid": "k1",
+  "device_secret": "REPLACE_WITH_64_HEX_FROM_FIELDLINK_PROVISION",
+  "ca_file": "ca.pem",
+  "expected_gateway": "172.20.10.1",
+  "interval_s": 30,
+  "allow_insecure_http": false,
+  "watchdog": false
+}

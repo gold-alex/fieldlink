@@ -356,6 +356,48 @@ mbp-field-01: HEALTHY  (layer: none, confidence: high)
 - **The network's view of the SIM.** `./fieldlink sim-sessions <device>` reads the SIM's connectivity log through the same binding: registrations and data sessions with radio technology, serving network, APN and assigned address. The benchmark stores it with every run.
 - **Actor state on demand.** `./fieldlink state <device>` prints what the device's actor holds: latest reading, rolling window, sequence tracking, alerts, pending commands.
 
+## ESP32 + BME280 device
+
+The second device port is an Inland ESP32 dev board (ESP32-D0WD-V3, MicroPython v1.29.0, `ESP32_GENERIC` build) with a BME280 on I2C, running the firmware in `device/esp32/`. It sends the same telemetry.v1 envelopes with the same TLM1 signatures as the CPython agent: same outbox discipline (seq monotonic across reboots in NVS, readings queued in `outbox.txt` while offline, oldest first, removed only when the reply accounts for them), same backoff, readings kept on 401/403, `stale_epoch` handled by moving past the epoch the backend names, and downlink commands applied once and acked. Everything that is pure logic — signing, envelope, reply handling, config, the HTTP/1.1 parser, the sampling/sending schedule — lives in `flcore.py` and `flapp.py`, which run under CPython too, so `pytest` covers them in CI without hardware (`device/tests/test_flcore.py`, `test_flapp.py`, and the power-cut fault-injection suite `test_storage_faults.py` against the real `storage.py`). `main.py` is board wiring only; `bme280.py` ports the Bosch datasheet integer compensation and is tested against the datasheet's worked example.
+
+**Wiring (BME280 module, I2C at 3.3 V only):** VIN to 3V3, GND to GND, SCK to GPIO 22, SDI to GPIO 21. The module answers at address `0x77` (chip id at register `0xD0` must read `0x60`; `0x58` means the part is actually a BMP280 and has no humidity — the firmware refuses it either way). The ESP32 radio is 2.4 GHz only; for an iPhone hotspot turn on "Maximize Compatibility" and rename the phone to plain ASCII.
+
+**Configuration.** `cp device/esp32/config.example.json device/esp32/config.json` (git-ignored, never committed) and fill in:
+
+| field | meaning |
+|---|---|
+| `wifi_ssid` / `wifi_password` | the hotspot the board joins |
+| `ingest_url` | `https://<ingest host>/v1/telemetry` (plain `http://` only with `allow_insecure_http`, for the local dev backend) |
+| `device_id` / `device_kid` / `device_secret` | as registered and printed by `./fieldlink provision` |
+| `ca_file` | name of the CA file on the board for TLS verification (verification is mandatory: `ssl.CERT_REQUIRED`) |
+| `expected_gateway` | nothing is sent unless the Wi-Fi gateway is this address (default `172.20.10.1`, the iPhone hotspot's: the board's `gateway guard`, its version of `--require-cellular`) |
+| `interval_s` | sampling/reporting seconds, 1–3600, changeable later by `set_interval` downlink command |
+| `allow_insecure_http` | allow plain HTTP (local development only) |
+| `watchdog` | also enable the ESP32 watchdog timer (off by default) |
+
+**The CA file** for `ca_file` is the certificate of the CA that issued the ingest host's certificate. To identify it and fetch it:
+
+```bash
+HOST=<ingest host>
+openssl s_client -connect "$HOST:443" -servername "$HOST" </dev/null 2>/dev/null | openssl x509 -noout -issuer
+# download that CA's certificate from the CA (for example Let's Encrypt's
+# chain pages or Amazon Trust Services) and save it as device/esp32/ca.pem
+```
+
+**Deploy and check.** `scripts/esp32-deploy.sh` validates the config (refusing `REPLACE_WITH_` placeholders, never printing a value) and copies the firmware, `config.json`, and the CA file (if present locally) to the board over USB (`ESP32_PORT` overrides `/dev/cu.usbserial-0001`). `main.py` starts the agent at boot. The self-test runs on the board and needs no network:
+
+```bash
+device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 exec "import selftest"
+```
+
+It checks the auth vectors from `schema/vectors/auth.json`, 64-bit clock conversion, envelope formatting of awkward floats (single precision must never leak `22.610001`), NVS round-trips, outbox persistence and settling, the reply/epoch/command paths, and takes one live BME280 reading; it prints one `PASS` line per check, uses its own NVS namespace and outbox file, and cleans both up.
+
+**Log events** are one JSON object per line, sharing names with the CPython agent where they overlap: `agent_start`, `wifi_reconnect`, `wifi_joined`, `wifi_join_failed`, `ntp_synced`, `ntp_failed`, `held_released`, `sent`, `send_failed`, `auth_rejected`, `epoch_advanced`, `epoch_stuck`, `batch_rejected`, `dead_letter`, `rejected_systemic`, `command`, `path_blocked`, `path_ok`, `sample_failed`, `samples_missed`, `outbox_overflow`, `agent_stop`, and `fatal` (one line, then a pause and `machine.reset()` — a field device has no operator; Ctrl-C still stops it cleanly for mpremote).
+
+**Limits, stated plainly.** The clock is unset until NTP answers: readings sampled before the first sync are held in RAM (up to 512, then oldest dropped) and stamped from ticks once the clock is set — they are lost if power drops before that first sync. Floats are single precision on this build; values are quantised to integers at enqueue so the wire text is exact. The root filesystem is littlefs2 (`vfs.mount()` prints `[(<VfsLfs2>, '/')]`); temp-file/rename and NVS ordering keep a power cut from losing an unsent reading (at worst the backend sees a duplicate). The epoch is a uint32 on the wire, stored two's-complement in NVS. TLS verification is mandatory and has not been weakened for these runs.
+
+> None of this has run over the cellular SIM yet: the board was proven against the local backend over lab Wi-Fi, so this section describes behaviour and how to reproduce it, not results. TLS to the deployed functions is exercised once the deploy exists.
+
 ## Cost and reporting interval
 
 On a metered SIM the JSON body is a minority of the bytes; the TLS handshake and HTTP framing around it dominate, so how connections are used matters more than how the payload is encoded. [BENCHMARK.md](BENCHMARK.md) measures that: bytes on the wire per report for three connection strategies and three batch sizes, compared against what the SIM was billed, and projected onto reporting intervals.
@@ -386,8 +428,10 @@ edge/
   local/           in-memory actor runtime, KV and SIM API; `npm run dev`
   test/            vitest suites
 device/fieldlink/  agent, byte-counting HTTPS transport, SQLite outbox, sensor drivers, simulator, benchmark harness
+device/esp32/      ESP32+BME280 MicroPython port: flcore/flapp (portable logic), storage, bme280, main wiring, selftest
+device/tests/      pytest suites for the agent and the firmware (firmware covered under CPython, no hardware)
 bench/             plan.json and results/ (raw per-request data, committed)
-scripts/           bootstrap-telnyx.sh, e2e-local.sh, check-repo.sh
+scripts/           bootstrap-telnyx.sh (+ its placeholder guard, check-placeholders.sh / test-bootstrap-guard.sh), e2e-local.sh, check-repo.sh
 docs/              DEMO.md, ARCHITECTURE.md, FIELD-NOTES.md
 ```
 
@@ -401,7 +445,7 @@ npm run check                  # typecheck + 144 tests + bundle check
 
 cd ../device
 python -m pip install pytest==9.2.0 ruff==0.17.6
-ruff check . && python -m pytest          # 141 tests
+ruff check . && python -m pytest          # 304 tests
 
 scripts/e2e-local.sh --slow    # backend + simulator + agent + harness, end to end (about 2 minutes)
 ```

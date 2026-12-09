@@ -12,6 +12,7 @@ first, then `docs/ARCHITECTURE.md`.
 | `edge/shared/src` | All backend logic: protocol, auth, device state, registry, diagnosis, dashboard |
 | `edge/local`, `edge/test` | In-memory fakes, local dev server, tests (vitest) |
 | `device/fieldlink` | CPython device agent, simulator, benchmark harness, admin CLI (`./fieldlink`) |
+| `device/esp32` | MicroPython firmware for ESP32+BME280: `flcore`/`flapp` (portable logic, tested under CPython), `storage`, `bme280`, `main` (board wiring), `selftest` |
 | `schema/` | `telemetry.v1.schema.json` and the test vectors both languages are checked against |
 | `docs/`, `BENCHMARK.md` | Architecture, demo script, field notes, benchmark method |
 
@@ -40,19 +41,19 @@ scripts/check-repo.sh
 The hardware is an Inland ESP32 dev board with a BME280 (temperature, humidity, pressure). It
 joins an iPhone's Personal Hotspot over Wi-Fi; the iPhone carries the Telnyx eSIM. The brief
 requires device code in Python, so the firmware is MicroPython. The CPython agent in
-`device/fieldlink` (SQLite, threads, `ssl.MemoryBIO`) does not run there; port its behaviour, not
-its code. Nothing for the ESP32 exists in the repo yet.
+`device/fieldlink` (SQLite, threads, `ssl.MemoryBIO`) does not run there; `device/esp32` ports
+its behaviour, not its code: `flcore` (protocol/outbox/replies) and `flapp` (config, HTTP/1.1
+parsing, scheduling) are pure logic covered by `pytest` under CPython, `storage`/`bme280` keep
+their own CPython tests, and `main` is board wiring. It has run on the board against the local
+backend (`device/esp32` bring-up, selftest + live readings over lab Wi-Fi); TLS to the deployed
+functions is exercised once the deploy exists. Keep that split: no board-only imports outside
+`main.py`, and no CPython-only syntax in anything the board imports (this MicroPython build
+rejects dict/list unpacking in displays (`{**a}`, `[*a]`) as a SyntaxError, its `str` has no
+`isalpha`/`isdigit`/`isalnum`, and `float` has no `is_integer`; `round(x)` returns an int).
 
-What the firmware has to do, as the CPython agent does: sign each request (see README "Auth
-scheme"; test against `schema/vectors/auth.json`), keep `seq` monotonic across reboots, queue
-readings while offline and send them in order, back off on failure, keep readings on 401/403,
-handle a `stale_epoch` reply by moving past the epoch the backend names, apply and acknowledge
-downlink commands.
+Known constraints, confirmed against the flashed build (v1.29.0, ESP32_GENERIC):
 
-Known constraints. Confirm each against the docs for the firmware version that gets flashed:
-
-- **Schema.** `on_mains` is required today and there are no humidity or pressure fields. The
-  schema needs optional `humidity_pct` and `pressure_hpa`, and `on_mains` made optional; the
+- **Schema.** Done: `humidity_pct` and `pressure_hpa` are optional, `on_mains` made optional; the
   `power_lost` alert and the dashboard tiles read `on_mains` and must cope with its absence.
 - **Clock.** No battery-backed RTC: the clock is unset until NTP succeeds. The ESP32 port's
   `time.time()` counts from 2000-01-01, not 1970 (`time.gmtime(0)[0]` tells you which).

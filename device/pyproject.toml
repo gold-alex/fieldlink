@@ -33,3 +33,13 @@ target-version = "py311"
 select = ["E", "F", "W", "I", "B", "UP", "SIM", "RUF"]
 # Line length is the formatter's job (`ruff format`); long string literals are left alone.
 ignore = ["E501"]
+
+# The esp32 firmware targets MicroPython 1.29 as well as CPython: contextlib
+# does not exist on the board, so try/except/pass is how a best-effort close
+# or erase is written; and this MicroPython build rejects dict/list unpacking
+# in displays ({**a}, [*a]) as a SyntaxError, so sequences are concatenated
+# instead. (Verified on the board: MicroPython's one-argument round(x)
+# returns an int, exactly like CPython -- only round(x, n) returns a float --
+# so no int() cast exemption is needed.)
+[tool.ruff.lint.per-file-ignores]
+"esp32/*.py" = ["SIM105", "RUF005"]
