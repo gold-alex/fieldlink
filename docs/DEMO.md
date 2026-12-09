@@ -7,44 +7,45 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 ## Before the call
 
 - [ ] Backend deployed; `curl -s $INGEST_URL/health` answers `ok`.
-- [ ] iPhone: Telnyx eSIM is the data line, Allow Cellular Data Switching off, Wi-Fi off, Personal Hotspot on, charged. (With switching on, step 6 fails silently: the phone moves to your other line and readings keep arriving.)
-- [ ] Laptop: tethered to the phone by cable with its own Wi-Fi off (or joined to the hotspot), Ethernet unplugged, charger **plugged in**.
-- [ ] `./fieldlink doctor --require-cellular` is all `ok`.
+- [ ] iPhone: Telnyx eSIM is the data line, Allow Cellular Data Switching off, Wi-Fi off, Personal Hotspot on, "Maximize Compatibility" on, renamed to plain ASCII, charged. (With switching on, step 5 fails silently: the phone moves to your other line and readings keep arriving.)
+- [ ] ESP32: powered from a USB battery pack (not the laptop), BME280 wired VIN→3V3, GND→GND, SCK→GPIO 22, SDI→GPIO 21, firmware flashed with `expected_gateway` set to `172.20.10.1`.
+- [ ] Laptop: stays on its normal internet connection (not the hotspot). Only the ESP32 joins the hotspot. The board's USB cable to the laptop is for the serial log only, and the board should be powered so that pulling that cable does not stop it.
 - [ ] Three terminals and one browser tab:
-  - T1: `./fieldlink run --require-cellular --interval 5`
+  - T1: `device/.venv/bin/mpremote connect /dev/cu.usbserial-0001 repl`
   - T2: `telnyx-edge logs telemetry-ingest --tail`
   - T3: free, for commands
   - Browser: the dashboard (`$FLEET_API_URL/`, admin token pasted)
 - [ ] `./fieldlink config expected_interval_s=5` so the watchdog deadline is 20 s (3 missed reports + 5 s grace) and nobody waits on stage.
-- [ ] Fallback if the venue has no signal: `cd edge && npm run dev` and `./fieldlink sim stream`. Say that it is the local backend.
+- [ ] Make the demo faster first: `./fieldlink command esp32-01 set_interval seconds=5` (a downlink command; the board logs `command` and acknowledges it on its next report).
+- [ ] Fallback if the venue has no signal: `cd edge && npm run dev`, point the board at the local ingest URL, and say that it is the local backend.
 
 ## 1. A real reading, over cellular (1 min)
 
 **Do:** point at T1.
 
-**Expect:** a `sent` line every 5 s with `status=200`, the temperature, `wire_up` / `wire_down` byte counts, and `route=gateway 172.20.10.1` in the start line. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"` and `latency_ms`.
+**Expect:** after boot (opening the serial port restarts the board), JSON lines for `wifi_joined`, `heap_pinned`, `ntp_synced`, then a `sent` line every 5 s with `status`, `n`, `seq_min`/`seq_max`, `accepted`, `duplicate`, `pending`, `rtt_ms`, and `wire_up`/`wire_down` byte counts, and `gateway 172.20.10.1` in the join line. The measured values (`temp_c`, `humidity_pct`, `pressure_hpa`) are read from the dashboard or `./fieldlink state esp32-01`, not from the board's log. In T2, one JSON line per request with `device_id`, `seq`, `outcome":"accepted"` and `latency_ms`. `seq` and `epoch` continue across the reboot.
 
-**Do (T3):** `./fieldlink sim-sessions mbp-field-01`
+**Do (T3):** `./fieldlink sim-sessions esp32-01`
 
 **Expect:** the newest row is a `data` session on APN `data00.telnyx`, with the radio technology and the network (MCC-MNC) the phone is attached to.
 
-**Say:** the sensor is this laptop's battery controller. The agent refuses to send unless its default route is the phone, and the phone's Wi-Fi is off. That table is not mine: it is what the Telnyx core recorded for this SIM, and it is the only way to read the radio side when the modem is a phone.
+**Say:** the sensor is a BME280 on an ESP32 dev board. The agent refuses to send unless its Wi-Fi gateway is the configured hotspot address — that is the gateway guard, this board's version of `--require-cellular`. That table is not mine: it is what the Telnyx core recorded for this SIM, and it is the only way to read the radio side when the modem is a phone.
 
-## 2. State change: pull the charger (1 min)
+## 2. State change: warm the sensor (1 min)
 
-**Do:** unplug the laptop's charger.
+**Do (T3):** `./fieldlink state esp32-01` to read the current `temp_c`, then `./fieldlink config temp_high_c=<current + 2> temp_clear_c=<current + 1>` (thresholds just above the ambient reading). Warm the BME280 by holding the board between two fingers.
 
-**Expect:** within one interval, T1 shows `on_mains=False alerts=["power_lost"]`; the dashboard badge turns to `alert: power lost`; Recent events shows `alert raised: power lost`. Plug it back in: `alert cleared`.
+**Expect:** within one interval, T1 shows `alerts=["temp_high"]`; the dashboard badge turns to `alert: temp high`; Recent events shows `alert raised: temp high`. Let go and the sensor cools: `alert cleared`.
 
-**Say:** the alert state lives in the device's actor, is evaluated per reading in sequence order, and is returned to the device in the ingest response.
+**Say:** the alert state lives in the device's actor, is evaluated per reading in sequence order, and is returned to the device in the ingest response. There is no `power_lost` alert for this device: it does not report `on_mains`.
 
 ## 3. KV and the actor, before and after (1 min)
 
-**Do (T3):** `./fieldlink state mbp-field-01`, then `./fieldlink config temp_high_c=20 temp_clear_c=18` (any threshold below what the pack is reading), then `./fieldlink state mbp-field-01` again after three more readings.
+**Do (T3):** Put thresholds back to a safe range: `./fieldlink config temp_high_c=35 temp_clear_c=33`. Then `./fieldlink state esp32-01`, breathe on the sensor, then `./fieldlink state esp32-01` again after the next `sent` line.
 
-**Expect:** the first `state` shows the actor's latest reading, its sequence tracking and `alerts active none`. Within 15 s of the config change plus three readings, T1 shows `over_temp` in `alerts`, the dashboard badge changes, and the second `state` shows `alerts active over_temp` with `max_seq` three higher. Put it back: `./fieldlink config temp_high_c=35 temp_clear_c=33`.
+**Expect:** the first `state` shows the actor's latest reading, its sequence tracking and `alerts active none`. Within one report, `humidity_pct` in the second state is visibly higher than in the first, and the dashboard tile reflects it.
 
-**Say:** the threshold lives in KV and reaches the actor as an argument of each ingest call, so that was a KV write and no deploy. The alert needed three consecutive readings above the threshold, counted in sequence order inside the actor, which is the one place that sees a device's readings one at a time.
+**Say:** the threshold lives in KV and reaches the actor as an argument of each ingest call, so a KV write needs no deploy. The alert in step 2 needed three consecutive readings above the threshold, counted in sequence order inside the actor, which is the one place that sees a device's readings one at a time.
 
 ## 4. Duplicates and out-of-order, on purpose (1 min)
 
@@ -61,28 +62,28 @@ Ten minutes, live, on the real device and the real SIM. Each step says what to d
 (Airplane Mode, not just the hotspot switch: with only the hotspot off the phone keeps its own data session, so the SIM still looks connected and the honest diagnosis is "device silent".)
 
 **Expect:**
-- T1: `path_blocked` (the default route is no longer the phone) or, if the link stays up without data, `send_failed` with a growing `retry_in_s`. Either way `pending` counts up and sampling continues.
+- T1: `send_failed` with a growing `retry_in_s`, or `path_blocked` if the gateway check fails first. Either way the board keeps sampling and queues readings to flash (`outbox.txt`); `pending` counts up.
 - Dashboard, after about 20 s: `Device silent`. Recent events: `device offline after 20 s of silence`. Nothing called in to cause that; the actor's alarm fired.
-- T3, while it is down: `./fieldlink diagnose mbp-field-01` → `NO_DATA_SESSION (layer: network)` once the Wireless API shows the SIM detached. Until it does, the verdict is `DEVICE_SILENT`; say which one you got and why.
-- Back on the network: T1 shows one `sent` line with `n` greater than 1; the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch.
+- T3, while it is down: `./fieldlink diagnose esp32-01` → `NO_DATA_SESSION (layer: network)` once the Wireless API shows the SIM detached. Until it does, the verdict is `DEVICE_SILENT`; say which one you got and why.
+- Back on the network: T1 shows one or more `sent` lines with `n` up to 20 (the firmware batches at most 20 readings per request); the dashboard chart fills in the missing readings at their original times; `device online` in events; ingest lag p95 jumps for that batch. `./fieldlink state esp32-01` shows `gaps open 0`.
 
-**Say:** sampling and sending are decoupled: the sampler runs on its own thread, so a send that hangs in the dead zone does not cost a single reading (`agent_stop` reports `samples_missed`, which should be 0). The outbox is on disk, the backlog goes out as one batch, and the readings keep the time they were taken.
+**Say:** sampling and sending are decoupled: the sampler runs on its own timer, so a send that hangs in the dead zone does not cost a single reading. The outbox is in flash (`outbox.txt` and NVS for `seq`/`epoch`), the backlog goes out oldest first in batches of at most 20, and the readings keep the time they were taken.
 
 ## 6. "It went quiet." Which layer? (2 min)
 
 Same symptom as step 5, different cause.
 
-**Do (T3):** `./fieldlink sim-action mbp-field-01 standby`
+**Do (T3):** `./fieldlink sim-action esp32-01 standby`
 
 **Expect:** readings stop arriving (the SIM is no longer allowed to pass data). After the watchdog deadline:
 
 ```
-./fieldlink diagnose mbp-field-01
-mbp-field-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
+./fieldlink diagnose esp32-01
+esp32-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
   The SIM is 'standby', so it is not allowed to pass data. The device is probably fine.
 ```
 
-**Do:** `./fieldlink sim-action mbp-field-01 enable`. The backlog flushes as in step 5. If the phone does not pick the data session back up by itself, toggle Airplane Mode once.
+**Do:** `./fieldlink sim-action esp32-01 enable`. The backlog flushes as in step 5. If the phone does not pick the data session back up by itself, toggle Airplane Mode once.
 
 **Say:** the device log looks identical in both cases. The difference is one live read of the Wireless API, and the canary rules the backend out first.
 
@@ -94,17 +95,17 @@ mbp-field-01: SIM_NOT_ENABLED  (layer: sim, confidence: high)
 
 ## 8. If time allows: change the device from the cloud
 
-**Do (T3):** `./fieldlink command mbp-field-01 set_interval seconds=2`
+**Do (T3):** `./fieldlink command esp32-01 set_interval seconds=2`
 
-**Expect:** T1 logs `command ... result=interval is now 2s` on its next report and starts reporting every 2 s. The dashboard's readings-per-minute rises.
+**Expect:** the board logs `command ... result=interval is now 2s` on its next report and starts reporting every 2 s. The dashboard's readings-per-minute rises.
 
-The new interval is stored in the device's state file, so it survives a restart, as a setting pushed from the cloud should. `--interval` on the command line replaces it, which is why T1 in the checklist always passes `--interval 5`: a rehearsal of this step cannot change the pace of the next run.
+The new interval is stored in the board's flash config, so it survives a restart, as a setting pushed from the cloud should.
 
 ## 9. If time allows: rotate a key, no deploy
 
-**Do (T3):** `./fieldlink rotate mbp-field-01`
+**Do (T3):** `./fieldlink rotate esp32-01`
 
-**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. Put the new `DEVICE_SECRET` in `.env`, restart the agent, and the backlog flushes.
+**Expect:** within 30 s T1 shows `auth_rejected` and `pending` growing; nothing is dropped. Put the new `DEVICE_SECRET` in `device/esp32/config.json`, restart the board (power-cycle or soft reset), and the backlog flushes.
 
 ## Questions to be ready for
 
